@@ -10,7 +10,7 @@
  (package ocaml64) ; <--- Add this line
  (public_names main tui) ; <--- Map names to public commands
  (preprocess
-  (pps ppx_sexp_conv))
+  (pps ppx_jane))
  (libraries
   base
   sexplib

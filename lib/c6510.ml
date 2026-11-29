@@ -620,8 +620,8 @@ module Cpu = struct
                    { cpu with
                      ir = brk
                    ; address = pc - 2
-                   ; pc = pc - 2
-                   ; sr = cpu.sr lor 0b0000_0100
+                   ; pc = pc - 2 (* ; sr = cpu.sr lor 0b0000_0100 *)
+                   ; sr = cpu.sr
                    ; rw = true
                    ; cycle = 2
                    }
@@ -1288,7 +1288,8 @@ module Cpu = struct
              | BRK ->
                let sp = (cpu.sp - 1) land 0xFF in
                let address = 0x0100 + sp in
-               Some { cpu with address; data = cpu.sr; sp; rw = cpu.reset; cycle = 5 }
+               let sr = cpu.sr lor 0b0000_0100 in
+               Some { cpu with address; data = cpu.sr; sr; sp; rw = cpu.reset; cycle = 5 }
              | RTS ->
                let pcl = cpu.data in
                let sp = (cpu.sp + 1) land 0xFF in

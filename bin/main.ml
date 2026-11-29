@@ -482,6 +482,7 @@ type model =
   ; buffer : Trace.double_buffer
   ; to_swapper : Trace.message Domainslib.Chan.t
   ; from_swapper : Trace.double_buffer Domainslib.Chan.t
+  ; show_screen : bool
   }
 
 type msg =
@@ -505,11 +506,12 @@ let init () =
     ; computer
     ; executions
     ; status = OK
-    ; memory_dump_start = 0x0400
-    ; memory_dump_start_input = "400"
+    ; memory_dump_start = 0x0
+    ; memory_dump_start_input = "0"
     ; buffer = Trace.create 2_000_000
     ; to_swapper = Domainslib.Chan.make_bounded 1
     ; from_swapper = Domainslib.Chan.make_bounded 1
+    ; show_screen = true
     }
   , Cmd.none )
 ;;
@@ -646,6 +648,44 @@ let computer_to_row cycle (computer : Ocaml64.C64.Computer.t) =
     (Cpu.inst_to_string computer.cpu.ir.inst computer.cpu.ir.mode computer.operand)
 ;;
 
+let get_screen_ram start (computer : Computer.t) =
+  let mem = computer.mem in
+  let rec loop acc n =
+    if n = 1000
+    then acc
+    else (
+      let screen_code = Computer.Mem.read mem (start + n) in
+      let c =
+        match screen_code with
+        (* Block 1 - 0x00 -> 0x1F*)
+        | sc when screen_code < 0x1C -> Char.of_int_exn (sc + 64) |> String.of_char
+        | 0x1D -> "]"
+        | 0x1E -> "⬆"
+        | 0x1F -> "⬅"
+        | sc when screen_code < 0x20 -> Printf.sprintf "%02X" sc
+        (* Block 2 - 0x3C*)
+        | sc when screen_code < 0x40 -> Char.of_int_exn sc |> String.of_char
+        (* Block 3 - 0x5C*)
+        | sc when screen_code < 0x60 -> Char.of_int_exn sc |> String.of_char
+        (* Block 4 - 0x7C*)
+        | 0x60 -> " "
+        | sc when screen_code < 0x80 -> Printf.sprintf "%02X" sc
+        (* Block 5 - 0x9C*)
+        | sc when screen_code < 0xA0 -> Char.of_int_exn (sc - 32) |> String.of_char
+        | 0xA0 -> "█"
+        (* Block 6 - 0xBC*)
+        | sc when screen_code < 0xC0 -> Char.of_int_exn (sc - 128) |> String.of_char
+        (* Block 7 - 0xBC*)
+        | sc when screen_code < 0xE0 -> Printf.sprintf "%02X" sc
+        | sc when screen_code < 0x100 -> Printf.sprintf "%02X" sc
+        | _ -> failwith "Impossible screen_code should be lower than 256"
+      in
+      let c = if n % 40 = 0 then "\n" ^ c else c in
+      loop (acc ^ c) (n + 1))
+  in
+  loop "" 0
+;;
+
 let border_color = Ansi.Color.grayscale ~level:8
 
 let header _model =
@@ -675,7 +715,7 @@ let trace model =
     ~border:true
     ~title:"Trace"
     ~padding:(padding 1)
-    ~size:{ width = pct 50; height = pct 100 }
+    ~size:{ width = pct 40; height = pct 100 }
     [ box
         ~flex_direction:Column
         ~border_color
@@ -710,6 +750,150 @@ let trace model =
             ]
         ]
     ]
+;;
+
+let memory_to_row8 start len mem =
+  let rec loop acc n =
+    if n = 0
+    then acc
+    else (
+      let start_row_addr = start + (8 * (n - 1)) in
+      loop
+        (Printf.sprintf
+           "%04X %02X %02X %02X %02X %02X %02X %02X %02X"
+           start_row_addr
+           (Computer.Mem.read mem start_row_addr)
+           (Computer.Mem.read mem (start_row_addr + 1))
+           (Computer.Mem.read mem (start_row_addr + 2))
+           (Computer.Mem.read mem (start_row_addr + 3))
+           (Computer.Mem.read mem (start_row_addr + 4))
+           (Computer.Mem.read mem (start_row_addr + 5))
+           (Computer.Mem.read mem (start_row_addr + 6))
+           (Computer.Mem.read mem (start_row_addr + 7))
+         :: acc)
+        (n - 1))
+  in
+  loop [] len
+;;
+
+let memory model =
+  box
+    ~border:true
+    ~flex_direction:Column
+    ~title:"Memory"
+    ~padding:(padding 1)
+    ~size:{ width = auto; height = pct 100 }
+    [ box
+        ~flex_direction:Row
+        ~align_items:Center
+        ~gap:(gap 1)
+        [ box ~size:{ width = auto; height = px 1 } [ text "Memory Address:" ]
+        ; input
+            ~focused_background_color:Ansi.Color.Red
+            ~cursor_blinking:true
+            ~id:"Memory Start"
+            ~placeholder:"Enter Memory address (hex)"
+            ~size:{ width = px 25; height = px 1 }
+            ~value:model.memory_dump_start_input
+            ~on_input:(fun v -> Some (Set_memory_dump_start v))
+            ~on_submit:(fun v ->
+              printf "Submitting %s\n" v;
+              Some (Set_memory_dump_start v))
+            ()
+        ]
+    ; box
+        ~flex_direction:Column
+        ~border_color
+        ~gap:(gap 0)
+        ~size:{ width = pct 100; height = pct 100 }
+        [ box
+            ~flex_grow:1.
+            ~padding:(padding 1)
+            [ scroll_box
+                ~scroll_y:true
+                ~scroll_x:false
+                ~size:{ width = pct 100; height = pct 100 }
+                (let mem_rows =
+                   memory_to_row8 model.memory_dump_start 32 model.computer.mem
+                 in
+                 List.map mem_rows ~f:(fun str -> box ~padding:(padding 0) [ text str ]))
+            ]
+        ]
+    ]
+;;
+
+let cia model =
+  box
+    ~border:true
+    ~title:"CIA 1"
+    ~padding:(padding 1)
+    ~flex_direction:Column
+    ~size:{ width = auto; height = pct 100 }
+    [ box
+        ~flex_direction:Row
+        ~gap:(gap 0)
+        ~padding:(padding 0)
+        (* ~justify_items:Start *)
+        [ box
+            ~padding:(padding 1)
+            ~flex_direction:Column
+            [ text "PRA:"
+            ; text "PRB:"
+            ; text "DDRA:"
+            ; text "DDRB"
+            ; text "PA:"
+            ; text "PB:"
+            ]
+        ; box
+            ~align_items:End
+            ~padding:(padding 1)
+            ~flex_direction:Column
+            [ text (Printf.sprintf "0x%02X" model.computer.cia1.pra)
+            ; text (Printf.sprintf "0x%02X" model.computer.cia1.prb)
+            ; text (Printf.sprintf "0x%02X" model.computer.cia1.ddra)
+            ; text (Printf.sprintf "0x%02X" model.computer.cia1.ddrb)
+            ; text (Printf.sprintf "0x%02X" model.computer.cia1.pa)
+            ; text (Printf.sprintf "0x%02X" model.computer.cia1.pb)
+            ]
+        ; box
+            ~padding:(padding 1)
+            ~flex_direction:Column
+            [ text "TA:"; text "TAL:"; text "TB:"; text "TBL:" ]
+        ; box
+            ~align_items:End
+            ~padding:(padding 1)
+            ~flex_direction:Column
+            [ text (Printf.sprintf "0x%04X" model.computer.cia1.ta)
+            ; text (Printf.sprintf "0x%04X" model.computer.cia1.tal)
+            ; text (Printf.sprintf "0x%04X" model.computer.cia1.tb)
+            ; text (Printf.sprintf "0x%04X" model.computer.cia1.tbl)
+            ]
+        ; box
+            ~padding:(padding 1)
+            ~flex_direction:Column
+            [ text "SDR:"; text "ICR:"; text "CRA:"; text "CRB:" ]
+        ; box
+            ~align_items:End
+            ~padding:(padding 1)
+            ~flex_direction:Column
+            [ text (Printf.sprintf "0x%02X" model.computer.cia1.sdr)
+            ; text (Printf.sprintf "0x%02X" model.computer.cia1.icr)
+            ; text (Printf.sprintf "0x%02X" model.computer.cia1.cra)
+            ; text (Printf.sprintf "0x%02X" model.computer.cia1.crb)
+            ]
+        ]
+    ]
+;;
+
+let screen model =
+  let screen_content = get_screen_ram 0x400 model.computer in
+  box
+    ~border:true
+    ~flex_direction:Column
+    ~title:"Screen"
+    ~padding:(padding 0)
+    ~size:{ width = auto; height = px 26 }
+    [ box ~flex_direction:Row [ text screen_content ]; cia model ]
 ;;
 
 let cpu_controls model =
@@ -854,128 +1038,7 @@ let cpu_controls model =
                 ]
             ]
         ]
-    ; box
-        ~border:true
-        ~title:"CIA 1"
-        ~padding:(padding 1)
-        ~flex_direction:Column
-        ~size:{ width = auto; height = pct 100 }
-        [ box
-            ~flex_direction:Row
-            ~gap:(gap 0)
-            ~padding:(padding 0)
-            (* ~justify_items:Start *)
-            [ box
-                ~padding:(padding 1)
-                ~flex_direction:Column
-                [ text "PRA:"; text "PRB:"; text "DDRA:"; text "DDRB" ]
-            ; box
-                ~align_items:End
-                ~padding:(padding 1)
-                ~flex_direction:Column
-                [ text (Printf.sprintf "0x%02X" model.computer.cia1.pra)
-                ; text (Printf.sprintf "0x%02X" model.computer.cia1.prb)
-                ; text (Printf.sprintf "0x%02X" model.computer.cia1.ddra)
-                ; text (Printf.sprintf "0x%02X" model.computer.cia1.ddrb)
-                ]
-            ; box
-                ~padding:(padding 1)
-                ~flex_direction:Column
-                [ text "TA:"; text "TAL:"; text "TB:"; text "TBL:" ]
-            ; box
-                ~align_items:End
-                ~padding:(padding 1)
-                ~flex_direction:Column
-                [ text (Printf.sprintf "0x%04X" model.computer.cia1.ta)
-                ; text (Printf.sprintf "0x%04X" model.computer.cia1.tal)
-                ; text (Printf.sprintf "0x%04X" model.computer.cia1.tb)
-                ; text (Printf.sprintf "0x%04X" model.computer.cia1.tbl)
-                ]
-            ; box
-                ~padding:(padding 1)
-                ~flex_direction:Column
-                [ text "SDR:"; text "ICR:"; text "CRA:"; text "CRB:" ]
-            ; box
-                ~align_items:End
-                ~padding:(padding 1)
-                ~flex_direction:Column
-                [ text (Printf.sprintf "0x%02X" model.computer.cia1.sdr)
-                ; text (Printf.sprintf "0x%02X" model.computer.cia1.icr)
-                ; text (Printf.sprintf "0x%02X" model.computer.cia1.cra)
-                ; text (Printf.sprintf "0x%02X" model.computer.cia1.crb)
-                ]
-            ]
-        ]
-    ]
-;;
-
-let memory_to_row8 start mem =
-  let rec loop acc n =
-    if n = 0
-    then acc
-    else (
-      let start_row_addr = start + (8 * (n - 1)) in
-      loop
-        (Printf.sprintf
-           "%04X %02X %02X %02X %02X %02X %02X %02X %02X"
-           start_row_addr
-           (Computer.Mem.read mem start_row_addr)
-           (Computer.Mem.read mem (start_row_addr + 1))
-           (Computer.Mem.read mem (start_row_addr + 2))
-           (Computer.Mem.read mem (start_row_addr + 3))
-           (Computer.Mem.read mem (start_row_addr + 4))
-           (Computer.Mem.read mem (start_row_addr + 5))
-           (Computer.Mem.read mem (start_row_addr + 6))
-           (Computer.Mem.read mem (start_row_addr + 7))
-         :: acc)
-        (n - 1))
-  in
-  loop [] 32
-;;
-
-let memory model =
-  box
-    ~border:true
-    ~flex_direction:Column
-    ~title:"Memory"
-    ~padding:(padding 1)
-    ~size:{ width = auto; height = pct 100 }
-    [ box
-        ~flex_direction:Row
-        ~align_items:Center
-        ~gap:(gap 1)
-        [ box ~size:{ width = auto; height = px 1 } [ text "Memory Address:" ]
-        ; input
-            ~focused_background_color:Ansi.Color.Red
-            ~cursor_blinking:true
-            ~id:"Memory Start"
-            ~placeholder:"Enter Memory address (hex)"
-            ~size:{ width = px 25; height = px 1 }
-            ~value:model.memory_dump_start_input
-            ~on_input:(fun v -> Some (Set_memory_dump_start v))
-            ~on_submit:(fun v ->
-              printf "Submitting %s\n" v;
-              Some (Set_memory_dump_start v))
-            ()
-        ]
-    ; box
-        ~flex_direction:Column
-        ~border_color
-        ~gap:(gap 0)
-        ~size:{ width = pct 100; height = pct 100 }
-        [ box
-            ~flex_grow:1.
-            ~padding:(padding 1)
-            [ scroll_box
-                ~scroll_y:true
-                ~scroll_x:false
-                ~size:{ width = pct 100; height = pct 100 }
-                (let mem_rows =
-                   memory_to_row8 model.memory_dump_start model.computer.mem
-                 in
-                 List.map mem_rows ~f:(fun str -> box ~padding:(padding 0) [ text str ]))
-            ]
-        ]
+    ; cia model
     ]
 ;;
 
@@ -990,7 +1053,10 @@ let view model =
         ~flex_direction:Row
         ~gap:(gap 1)
         ~padding:(padding 1)
-        [ trace model; cpu_controls model; memory model ]
+        [ trace model (* ; cpu_controls model *)
+        ; screen model
+        ; (if model.show_screen then memory model else cpu_controls model)
+        ]
     ; (* Footer *)
       footer model
     ]
@@ -1023,11 +1089,23 @@ let subscriptions _model =
 let buff = Trace.create 10_000_000
 
 let dump_execution (computer : Computer.t) =
+  let cia1 = computer.cia1 in
   printf
-    "ab: 0x%04X db: 0x%02X %s\n%!"
+    "ab: 0x%04X db: 0x%02X %s pra: %02X prb: %02X ddra: %02X ddrb: %02X pa: %02X pb: \
+     %02X csb: %b rw: %b data: %02X\n\
+     %!"
     computer.bus.address
     computer.bus.data
     (Cpu.cpu_to_string computer.cpu computer.operand)
+    cia1.pra
+    cia1.prb
+    cia1.ddra
+    cia1.ddrb
+    cia1.pa
+    cia1.pb
+    cia1.csb
+    cia1.rw
+    cia1.data
 ;;
 
 (* Trace.record buff previous computer *)
@@ -1057,7 +1135,7 @@ let execute_cycles to_swapper from_swapper cycles computer =
           ());
         failwith "TODO: Received None computer\n"
       | Some c' ->
-        dump_execution c';
+        (* dump_execution c'; *)
         if !arg_record then Trace.record to_swapper from_swapper buff (Some c) c';
         aux (n - 1) c')
   in
@@ -1084,7 +1162,7 @@ let () =
       let from_swapper = Chan.make_bounded 1 in
       printf "Spawning swap buffer domain\n";
       let _ = Domain.spawn (fun () -> Trace.swap_buffers to_swapper from_swapper) in
-      execute_cycles to_swapper from_swapper 100_000_000 computer)
+      execute_cycles to_swapper from_swapper 2_500_000 computer)
   else (
     let uncompressed_data = Trace.decompress_from_disk !arg_replay_file in
     let len = Bigarray.Array1.dim uncompressed_data in
