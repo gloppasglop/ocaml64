@@ -10,6 +10,86 @@ module Computer = struct
     ; address : int
     }
 
+  type key =
+    | KEY_A
+    | KEY_B
+    | KEY_C
+    | KEY_D
+    | KEY_E
+    | KEY_F
+    | KEY_G
+    | KEY_H
+    | KEY_I
+    | KEY_J
+    | KEY_K
+    | KEY_L
+    | KEY_M
+    | KEY_N
+    | KEY_O
+    | KEY_P
+    | KEY_Q
+    | KEY_R
+    | KEY_S
+    | KEY_T
+    | KEY_U
+    | KEY_V
+    | KEY_W
+    | KEY_X
+    | KEY_Y
+    | KEY_Z
+    | KEY_0
+    | KEY_1
+    | KEY_2
+    | KEY_3
+    | KEY_4
+    | KEY_5
+    | KEY_6
+    | KEY_7
+    | KEY_8
+    | KEY_9
+    | KEY_SLASH
+    | KEY_COMMA
+    | KEY_RUNSTOP
+    | KEY_SHIFTLOCK
+    | KEY_CURSOR_UPDOWN
+    | KEY_CURSOR_LEFTRIGHT
+    | KEY_UPARROW
+    | KEY_AT
+    | KEY_F1
+    | KEY_F3
+    | KEY_F5
+    | KEY_F7
+    | KEY_COMMODORE
+    | KEY_EQUAL
+    | KEY_COLON
+    | KEY_SPACE
+    | KEY_RIGHTSHIFT
+    | KEY_PERIOD
+    | KEY_CLEARHOME
+    | KEY_MINUS
+    | KEY_CONTROL
+    | KEY_SEMICOLON
+    | KEY_LEFTARROW
+    | KEY_ASTERISK
+    | KEY_RETURN
+    | KEY_POUND
+    | KEY_PLUS
+    | KEY_INSERTDELETE
+
+  module Bank = struct
+    module T = struct
+      type t =
+        | RAM
+        | BASIC
+        | KERNAL
+        | CHARGEN
+      [@@deriving compare, sexp_of]
+    end
+
+    include T
+    include Comparator.Make (T)
+  end
+
   module type MMU = sig
     type t
 
@@ -19,12 +99,14 @@ module Computer = struct
   end
 
   module Mem : MMU = struct
-    type t =
-      { ram : int array
-      ; basic : int array
-      ; kernal : int array
-      ; chargen : int array
-      }
+    type t = (Bank.t, int array, Bank.comparator_witness) Map.t
+
+    (* type t = *)
+    (* { ram : int array *)
+    (* ; basic : int array *)
+    (* ; kernal : int array *)
+    (* ; chargen : int array *)
+    (* } *)
 
     (* TODO: Adjust sizes *)
     (* TODO: Check out of bound writes *)
@@ -38,11 +120,15 @@ module Computer = struct
     ;;
 
     let create ram_file basic_rom_file kernal_rom_file chargen_rom_file =
-      { ram = load_bin ram_file (Array.create ~len:65536 0xFF)
-      ; basic = load_bin basic_rom_file (Array.create ~len:8192 0xFF)
-      ; kernal = load_bin kernal_rom_file (Array.create ~len:8192 0xFF)
-      ; chargen = load_bin chargen_rom_file (Array.create ~len:4096 0xFF)
-      }
+      Map.empty (module Bank)
+      |> Map.set ~key:RAM ~data:(load_bin ram_file (Array.create ~len:65536 0xFF))
+      |> Map.set ~key:BASIC ~data:(load_bin basic_rom_file (Array.create ~len:8192 0xFF))
+      |> Map.set
+           ~key:KERNAL
+           ~data:(load_bin kernal_rom_file (Array.create ~len:8192 0xFF))
+      |> Map.set
+           ~key:CHARGEN
+           ~data:(load_bin chargen_rom_file (Array.create ~len:4096 0xFF))
     ;;
 
     (* | p when page < 16 -> failwith "TODO" *)
@@ -54,55 +140,59 @@ module Computer = struct
     (* | p when page < 256 -> failwith "TODO" *)
 
     let read mem i =
-      let cpu_control_lines = mem.ram.(1) land 0b0000_0111 in
+      let ram = Map.find_exn mem Bank.RAM in
+      let basic = Map.find_exn mem Bank.BASIC in
+      let kernal = Map.find_exn mem Bank.KERNAL in
+      let chargen = Map.find_exn mem Bank.CHARGEN in
+      let cpu_control_lines = ram.(1) land 0b0000_0111 in
       let page = i land 0xFF00 in
       match cpu_control_lines with
       | 0b0111 ->
         (match page with
-         | p when p < 0xA000 -> mem.ram.(i)
-         | p when p < 0xC000 -> mem.basic.(i - 0xA000)
-         | p when p < 0xD000 -> mem.ram.(i)
+         | p when p < 0xA000 -> ram.(i)
+         | p when p < 0xC000 -> basic.(i - 0xA000)
+         | p when p < 0xD000 -> ram.(i)
          (* TODO Remove temporary hack to put all VI-II to 0*)
          (* | p when p < 0xE000 -> failwith "READ FROM I/O DEVICES" *)
-         | p when p < 0xE000 -> mem.ram.(i)
-         | p when p < 0x10000 -> mem.kernal.(i - 0xE000)
+         | p when p < 0xE000 -> ram.(i)
+         | p when p < 0x10000 -> kernal.(i - 0xE000)
          | _ -> failwith "Impossible page cannot be greater than 255")
       | 0b0110 ->
         (match page with
-         | p when p < 0xD000 -> mem.ram.(i)
+         | p when p < 0xD000 -> ram.(i)
          (* | p when p < 0xE000 -> failwith "READ FROM I/O DEVICES" *)
-         | p when p < 0xE000 -> mem.ram.(i)
-         | p when p < 0x10000 -> mem.kernal.(i - 0xE000)
+         | p when p < 0xE000 -> ram.(i)
+         | p when p < 0x10000 -> kernal.(i - 0xE000)
          | _ -> failwith "Impossible page cannot be greater than 255")
       | 0b0101 ->
         (match page with
-         | p when p < 0xD000 -> mem.ram.(i)
+         | p when p < 0xD000 -> ram.(i)
          (* | p when p < 0xE000 -> failwith "READ FROM I/O DEVICES" *)
-         | p when p < 0xE000 -> mem.ram.(i)
-         | p when p < 0x10000 -> mem.ram.(i)
+         | p when p < 0xE000 -> ram.(i)
+         | p when p < 0x10000 -> ram.(i)
          | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0100 -> mem.ram.(i)
+      | 0b0100 -> ram.(i)
       | 0b0011 ->
         (match page with
-         | p when p < 0xA000 -> mem.ram.(i)
-         | p when p < 0xC000 -> mem.basic.(i - 0xA000)
-         | p when p < 0xD000 -> mem.ram.(i)
-         | p when p < 0xE000 -> mem.chargen.(i - 0xD000)
-         | p when p < 0x10000 -> mem.kernal.(i - 0xE000)
+         | p when p < 0xA000 -> ram.(i)
+         | p when p < 0xC000 -> basic.(i - 0xA000)
+         | p when p < 0xD000 -> ram.(i)
+         | p when p < 0xE000 -> chargen.(i - 0xD000)
+         | p when p < 0x10000 -> kernal.(i - 0xE000)
          | _ -> failwith "Impossible page cannot be greater than 255")
       | 0b0010 ->
         (match page with
-         | p when p < 0xD000 -> mem.ram.(i)
-         | p when p < 0xE000 -> mem.chargen.(i - 0xD000)
-         | p when p < 0x10000 -> mem.kernal.(i - 0xE000)
+         | p when p < 0xD000 -> ram.(i)
+         | p when p < 0xE000 -> chargen.(i - 0xD000)
+         | p when p < 0x10000 -> kernal.(i - 0xE000)
          | _ -> failwith "Impossible page cannot be greater than 255")
       | 0b0001 ->
         (match page with
-         | p when p < 0xD000 -> mem.ram.(i)
-         | p when p < 0xE000 -> mem.chargen.(i - 0xD000)
-         | p when p < 0x10000 -> mem.ram.(i)
+         | p when p < 0xD000 -> ram.(i)
+         | p when p < 0xE000 -> chargen.(i - 0xD000)
+         | p when p < 0x10000 -> ram.(i)
          | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0000 -> mem.ram.(i)
+      | 0b0000 -> ram.(i)
       | _ ->
         failwith
           (Printf.sprintf
@@ -111,31 +201,32 @@ module Computer = struct
     ;;
 
     let write mem i value =
-      let cpu_control_lines = mem.ram.(1) land 0b0000_0111 in
+      let ram = Map.find_exn mem Bank.RAM in
+      let cpu_control_lines = ram.(1) land 0b0000_0111 in
       let page = i land 0xFF00 in
       match cpu_control_lines with
       | 0b0111 ->
         (match page with
-         | p when p < 0xD000 -> mem.ram.(i) <- value
+         | p when p < 0xD000 -> ram.(i) <- value
          (* | p when p < 0xE000 -> failwith "WRITE TO I/O DEVICES" *)
-         | p when p < 0xE000 -> mem.ram.(i) <- value
-         | p when p < 0x10000 -> mem.ram.(i) <- value
+         | p when p < 0xE000 -> ram.(i) <- value
+         | p when p < 0x10000 -> ram.(i) <- value
          | _ -> failwith "Impossible page cannot be greater than 255")
       | 0b0110 ->
         (match page with
-         | p when p < 0xD000 -> mem.ram.(i) <- value
+         | p when p < 0xD000 -> ram.(i) <- value
          (* | p when p < 0xE000 -> failwith "WRITE TO I/O DEVICES" *)
-         | p when p < 0xE000 -> mem.ram.(i) <- value
-         | p when p < 0x10000 -> mem.ram.(i) <- value
+         | p when p < 0xE000 -> ram.(i) <- value
+         | p when p < 0x10000 -> ram.(i) <- value
          | _ -> failwith "Impossible page cannot be greater than 255")
       | 0b0101 ->
         (match page with
-         | p when p < 0xD000 -> mem.ram.(i) <- value
+         | p when p < 0xD000 -> ram.(i) <- value
          (* | p when p < 0xE000 -> failwith "WRITE TO I/O DEVICES" *)
-         | p when p < 0xE000 -> mem.ram.(i) <- value
-         | p when p < 0x10000 -> mem.ram.(i) <- value
+         | p when p < 0xE000 -> ram.(i) <- value
+         | p when p < 0x10000 -> ram.(i) <- value
          | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0100 | 0b0011 | 0b0010 | 0b0001 | 0b0000 -> mem.ram.(i) <- value
+      | 0b0100 | 0b0011 | 0b0010 | 0b0001 | 0b0000 -> ram.(i) <- value
       | _ ->
         failwith
           (Printf.sprintf
@@ -189,9 +280,93 @@ module Computer = struct
     }
   ;;
 
+  let keypressed_to_ports porta portb c =
+    match c with
+    (* | 'A' -> porta land 0b1111_1101, portb land 0b1111_1011 *)
+    (* COLUMN 1 - PORT A Bit 7 *)
+    | KEY_RUNSTOP -> porta land 0b0111_1111, portb land 0b0111_1111
+    (* | KEY_Q -> porta land 0b0111_1111, portb land 0b1011_1111 *)
+    | KEY_Q -> porta land 0b0, portb land 0b1011_1111
+    | KEY_COMMODORE -> porta land 0b0111_1111, portb land 0b1101_1111
+    | KEY_SPACE -> porta land 0b0111_1111, portb land 0b1110_1111
+    | KEY_2 -> porta land 0b0111_1111, portb land 0b1111_0111
+    | KEY_CONTROL -> porta land 0b0111_1111, portb land 0b1111_1011
+    | KEY_LEFTARROW -> porta land 0b0111_1111, portb land 0b1111_1101
+    | KEY_1 -> porta land 0b0111_1111, portb land 0b1111_1110
+    (* COLUMN 2 - PORT A Bit 6 *)
+    | KEY_SLASH -> porta land 0b1011_1111, portb land 0b0111_1111
+    | KEY_UPARROW -> porta land 0b1011_1111, portb land 0b1011_1111
+    | KEY_EQUAL -> porta land 0b1011_1111, portb land 0b1101_1111
+    | KEY_RIGHTSHIFT -> porta land 0b1011_1111, portb land 0b1110_1111
+    | KEY_CLEARHOME -> porta land 0b1011_1111, portb land 0b1111_0111
+    | KEY_SEMICOLON -> porta land 0b1011_1111, portb land 0b1111_1011
+    | KEY_ASTERISK -> porta land 0b1011_1111, portb land 0b1111_1101
+    | KEY_POUND -> porta land 0b1011_1111, portb land 0b1111_1110
+    (* COLUMN 3 - PORT A Bit 5 *)
+    | KEY_COMMA -> porta land 0b1101_1111, portb land 0b0111_1111
+    | KEY_AT -> porta land 0b1101_1111, portb land 0b1011_1111
+    | KEY_COLON -> porta land 0b1101_1111, portb land 0b1101_1111
+    | KEY_PERIOD -> porta land 0b1101_1111, portb land 0b1110_1111
+    | KEY_MINUS -> porta land 0b1101_1111, portb land 0b1111_0111
+    | KEY_L -> porta land 0b1101_1111, portb land 0b1111_1011
+    | KEY_P -> porta land 0b1101_1111, portb land 0b1111_1101
+    | KEY_PLUS -> porta land 0b1101_1111, portb land 0b1111_1110
+    (* COLUMN 4 - PORT A Bit 4 *)
+    | KEY_N -> porta land 0b1110_1111, portb land 0b0111_1111
+    | KEY_O -> porta land 0b1110_1111, portb land 0b1011_1111
+    | KEY_K -> porta land 0b1110_1111, portb land 0b1101_1111
+    | KEY_M -> porta land 0b1110_1111, portb land 0b1110_1111
+    | KEY_0 -> porta land 0b1110_1111, portb land 0b1111_0111
+    | KEY_J -> porta land 0b1110_1111, portb land 0b1111_1011
+    | KEY_I -> porta land 0b1110_1111, portb land 0b1111_1101
+    | KEY_9 -> porta land 0b1110_1111, portb land 0b1111_1110
+    (* COLUMN 5 - PORT A Bit 3 *)
+    | KEY_V -> porta land 0b1111_0111, portb land 0b0111_1111
+    | KEY_U -> porta land 0b1111_0111, portb land 0b1011_1111
+    | KEY_H -> porta land 0b1111_0111, portb land 0b1101_1111
+    | KEY_B -> porta land 0b1111_0111, portb land 0b1110_1111
+    | KEY_8 -> porta land 0b1111_0111, portb land 0b1111_0111
+    | KEY_G -> porta land 0b1111_0111, portb land 0b1111_1011
+    | KEY_Y -> porta land 0b1111_0111, portb land 0b1111_1101
+    | KEY_7 -> porta land 0b1111_0111, portb land 0b1111_1110
+    (* COLUMN 6 - PORT A Bit 2 *)
+    | KEY_X -> porta land 0b1111_1011, portb land 0b0111_1111
+    | KEY_T -> porta land 0b1111_1011, portb land 0b1011_1111
+    | KEY_F -> porta land 0b1111_1011, portb land 0b1101_1111
+    | KEY_C -> porta land 0b1111_1011, portb land 0b1110_1111
+    | KEY_6 -> porta land 0b1111_1011, portb land 0b1111_0111
+    | KEY_D -> porta land 0b1111_1011, portb land 0b1111_1011
+    | KEY_R -> porta land 0b1111_1011, portb land 0b1111_1101
+    | KEY_5 -> porta land 0b1111_1011, portb land 0b1111_1110
+    (* COLUMN 7 - PORT A Bit 1 *)
+    | KEY_SHIFTLOCK -> porta land 0b1111_1101, portb land 0b0111_1111
+    | KEY_E -> porta land 0b1111_1101, portb land 0b1011_1111
+    | KEY_S -> porta land 0b1111_1101, portb land 0b1101_1111
+    | KEY_Z -> porta land 0b1111_1101, portb land 0b1110_1111
+    | KEY_4 -> porta land 0b1111_1101, portb land 0b1111_0111
+    | KEY_A -> porta land 0b1111_1101, portb land 0b1111_1011
+    | KEY_W -> porta land 0b1111_1101, portb land 0b1111_1101
+    | KEY_3 -> porta land 0b1111_1101, portb land 0b1111_1110
+    (* COLUMN 8 - PORT A Bit 0 *)
+    | KEY_CURSOR_UPDOWN -> porta land 0b1111_1110, portb land 0b0111_1111
+    | KEY_F5 -> porta land 0b1111_1110, portb land 0b1011_1111
+    | KEY_F3 -> porta land 0b1111_1110, portb land 0b1101_1111
+    | KEY_F1 -> porta land 0b1111_1110, portb land 0b1110_1111
+    | KEY_F7 -> porta land 0b1111_1110, portb land 0b1111_0111
+    | KEY_CURSOR_LEFTRIGHT -> porta land 0b1111_1110, portb land 0b1111_1011
+    | KEY_RETURN -> porta land 0b1111_1110, portb land 0b1111_1101
+    | KEY_INSERTDELETE -> porta land 0b1111_1110, portb land 0b1111_1110
+  ;;
+
+  (* | _ -> porta, portb *)
+
+  let get_bank bank mem = Map.find_exn mem bank
+
   let fetch_decode_execute { cpu; bus; mem; operand; cia1; cia2 } =
     (* During the first cycle of an struction we need to read from memory we take the value on the bus put it on the data pins of the cpu *)
     (* TODO: Add a mapping function to access the correct bank *)
+    (* let cia1_pa, cia1_pb = keypressed_to_ports 0xFF 0xFF KEY_Q in *)
+    let cia1_pa, cia1_pb = keypressed_to_ports cia1.pa cia1.pb KEY_A in
     let phy2 = cpu.phy2 in
     (* let bus' = { bus with address = cpu.address } in *)
     let computer =
@@ -199,7 +374,16 @@ module Computer = struct
       | false ->
         let rs = cpu.address land 0x000F in
         let cia1 =
-          Cia.tick { cia1 with phy2; csb = true; rw = cpu.rw; rs; data = bus.data }
+          Cia.tick
+            { cia1 with
+              phy2
+            ; csb = true
+            ; pa = cia1_pa
+            ; pb = cia1_pb
+            ; rw = cpu.rw
+            ; rs
+            ; data = bus.data
+            }
         in
         let cia2 =
           Cia.tick { cia2 with phy2; csb = true; rw = cpu.rw; rs; data = bus.data }
@@ -215,128 +399,136 @@ module Computer = struct
           }
       | true ->
         (* TODO: Handle RDY correctly . See VIC-II timing info*)
-        (match cpu.rdy with
-         | true ->
-           let operand =
-             if cpu.cycle = 1
-             then (
-               (* Read the next two bytes from memory *)
-               (* Even if it makes no sense. This is just for debug instruction printing *)
-               let oplow = Mem.read mem ((bus.address + 1) land 0xFFFF) in
-               let ophigh = Mem.read mem ((bus.address + 2) land 0xFFFF) in
-               (ophigh lsl 8) lor oplow)
-             else operand
-           in
-           let cpu' = tick (Some { cpu with data = bus.data; address = bus.address }) in
-           (match cpu' with
-            | None -> None
-            | Some cpu' ->
-              let rs = cpu'.address land 0x000F in
-              (match cpu'.rw with
-               | true ->
-                 let cia1 =
-                   Cia.tick
-                     { cia1 with
-                       phy2
-                     ; csb = not (cpu'.address land 0xFF00 = 0xDC00)
-                     ; rw = cpu'.rw
-                     ; rs
-                     }
-                 in
-                 let cia2 =
-                   Cia.tick
-                     { cia2 with
-                       phy2
-                     ; csb = not (cpu'.address land 0xFF00 = 0xDD00)
-                     ; rw = cpu'.rw
-                     ; rs
-                     }
-                 in
-                 let data =
-                   match cpu'.address with
-                   | 0xDC00 ->
-                     Mem.write mem cpu'.address cia1.data;
-                     cia1.data
-                   | 0xDD00 ->
-                     Mem.write mem cpu'.address cia2.data;
-                     cia2.data
-                   | 0xD012 -> 0
-                   | _ -> Mem.read mem cpu'.address
-                 in
-                 let irq = (not cia1.irqb) || not cia2.irqb in
+        let operand =
+          if cpu.cycle = 1
+          then (
+            (* Read the next two bytes from memory *)
+            (* Even if it makes no sense. This is just for debug instruction printing *)
+            let oplow = Mem.read mem ((bus.address + 1) land 0xFFFF) in
+            let ophigh = Mem.read mem ((bus.address + 2) land 0xFFFF) in
+            (ophigh lsl 8) lor oplow)
+          else operand
+        in
+        let cpu' = tick (Some { cpu with data = bus.data; address = bus.address }) in
+        (match cpu' with
+         | None -> None
+         | Some cpu' ->
+           let rs = cpu'.address land 0x000F in
+           (match cpu'.rw with
+            | true ->
+              let cia1 =
+                Cia.tick
+                  { cia1 with
+                    phy2
+                  ; csb = not (cpu'.address land 0xFF00 = 0xDC00)
+                  ; rw =
+                      cpu'.rw
+                      (* TODO : Chect if we need to do something different depending on ddr *)
+                  ; pa = cia1_pa
+                  ; pb = cia1_pb
+                  ; rs
+                  }
+              in
+              let cia2 =
+                Cia.tick
+                  { cia2 with
+                    phy2
+                  ; csb = not (cpu'.address land 0xFF00 = 0xDD00)
+                  ; rw =
+                      cpu'.rw
+                      (* TODO : Chect if we need to do something different depending on ddr *)
+                  ; rs
+                  }
+              in
+              let data =
+                (* TODO: TEMPORARY HACK *)
+                match cpu'.address land 0xFF00 with
+                | 0xDC00 ->
+                  Mem.write mem cpu'.address cia1.data;
+                  cia1.data
+                | 0xDD00 ->
+                  Mem.write mem cpu'.address cia2.data;
+                  cia2.data
+                (* In fact it is DC012 that must be zero until with have VIC *)
+                | 0xD000 -> 0
+                | _ -> Mem.read mem cpu'.address
+              in
+              let irq = (not cia1.irqb) || not cia2.irqb in
+              Some
+                { cpu = { cpu' with phy2 = false; address = cpu'.address; data; irq }
+                ; bus = { address = cpu'.address; data }
+                ; mem
+                ; operand
+                ; cia1
+                ; cia2
+                }
+            | false ->
+              let cia1 =
+                (* printf *)
+                (* "Before calling write phy2: %b %04X %02X %02X rw: %b csb: %b\n" *)
+                (* phy2 *)
+                (* cpu'.address *)
+                (* rs *)
+                (* cpu'.data *)
+                (* cpu'.rw *)
+                (* (not (cpu'.address land 0xFF00 = 0xDC00)); *)
+                Cia.tick
+                  { cia1 with
+                    phy2
+                  ; csb = not (cpu'.address land 0xFF00 = 0xDC00)
+                  ; rw = cpu'.rw
+                  ; rs
+                    (* TODO : Chect if we need to do something different depending on ddr *)
+                  ; pa = cia1_pa
+                  ; pb = cia1_pb
+                  ; data = cpu'.data
+                  }
+              in
+              let cia2 =
+                Cia.tick
+                  { cia2 with
+                    phy2
+                  ; csb = not (cpu'.address land 0xFF00 = 0xDD00)
+                  ; rw = cpu'.rw
+                  ; rs
+                    (* TODO : Chect if we need to do something different depending on ddr *)
+                  ; data = cpu'.data
+                  }
+              in
+              let irq = (not cia1.irqb) || not cia2.irqb in
+              (match cpu'.address with
+               | 0xDC00 | 0xDD00 ->
+                 Mem.write mem cpu'.address cpu'.data;
                  Some
-                   { cpu = { cpu' with phy2 = false; address = cpu'.address; data; irq }
-                   ; bus = { address = cpu'.address; data }
+                   { cpu =
+                       { cpu' with
+                         phy2 = false
+                       ; address = cpu'.address
+                       ; data = cpu'.data
+                       ; irq
+                       }
+                   ; bus = { address = cpu'.address; data = cpu'.data }
                    ; mem
                    ; operand
                    ; cia1
                    ; cia2
                    }
-               | false ->
-                 let cia1 =
-                   (* printf *)
-                   (* "Before calling write phy2: %b %04X %02X %02X rw: %b csb: %b\n" *)
-                   (* phy2 *)
-                   (* cpu'.address *)
-                   (* rs *)
-                   (* cpu'.data *)
-                   (* cpu'.rw *)
-                   (* (not (cpu'.address land 0xFF00 = 0xDC00)); *)
-                   Cia.tick
-                     { cia1 with
-                       phy2
-                     ; csb = not (cpu'.address land 0xFF00 = 0xDC00)
-                     ; rw = cpu'.rw
-                     ; rs
-                     ; data = cpu'.data
-                     }
-                 in
-                 let cia2 =
-                   Cia.tick
-                     { cia2 with
-                       phy2
-                     ; csb = not (cpu'.address land 0xFF00 = 0xDD00)
-                     ; rw = cpu'.rw
-                     ; rs
-                     ; data = cpu'.data
-                     }
-                 in
-                 let irq = (not cia1.irqb) || not cia2.irqb in
-                 (match cpu'.address with
-                  | 0xDC00 | 0xDD00 ->
-                    Mem.write mem cpu'.address cpu'.data;
-                    Some
-                      { cpu =
-                          { cpu' with
-                            phy2 = false
-                          ; address = cpu'.address
-                          ; data = cpu'.data
-                          ; irq
-                          }
-                      ; bus = { address = cpu'.address; data = cpu'.data }
-                      ; mem
-                      ; operand
-                      ; cia1
-                      ; cia2
-                      }
-                  | _ ->
-                    Mem.write mem cpu'.address cpu'.data;
-                    Some
-                      { cpu =
-                          { cpu' with
-                            phy2 = false
-                          ; address = cpu'.address
-                          ; data = cpu'.data
-                          ; irq
-                          }
-                      ; bus = { address = cpu'.address; data = cpu'.data }
-                      ; mem
-                      ; operand
-                      ; cia1
-                      ; cia2
-                      })))
-         (* Not rdy. What do we do with cias*)
-         | false -> Some { operand; cpu; bus; mem; cia1; cia2 })
+               | _ ->
+                 Mem.write mem cpu'.address cpu'.data;
+                 Some
+                   { cpu =
+                       { cpu' with
+                         phy2 = false
+                       ; address = cpu'.address
+                       ; data = cpu'.data
+                       ; irq
+                       }
+                   ; bus = { address = cpu'.address; data = cpu'.data }
+                   ; mem
+                   ; operand
+                   ; cia1
+                   ; cia2
+                   })))
     in
     computer
   ;;

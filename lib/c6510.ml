@@ -1,4 +1,6 @@
 module Cpu = struct
+  open Alu
+
   type instruction =
     | ADC
     | AND
@@ -451,64 +453,54 @@ module Cpu = struct
       (inst_to_string cpu.ir.inst cpu.ir.mode operand)
   ;;
 
-  (* Set the Negative and zero flag depending on data value *)
-  let set_nz sr data =
-    (* Status Register Flags (bit 7 to bit 0) *)
-    (* N	Negative *)
-    (* V	Overflow *)
-    (* -	ignored *)
-    (* B	Break *)
-    (* D	Decimal (use BCD for arithmetics) *)
-    (* I	Interrupt (IRQ disable) *)
-    (* Z	Zero *)
-    (* C	Carry *)
-    let sr = if data = 0 then sr lor 0b0000_0010 else sr land lnot 0b0000_0010 in
-    if data land 0b1000_0000 = 0b1000_0000
-    then sr lor 0b1000_0000
-    else sr land lnot 0b1000_0000
-  ;;
-
   (* TODO : Decimal mode *)
   (* Overflow is set if: *)
   (* Positive + Positive = Negative *)
   (* or *)
   (* Negative + Negative = Positive *)
+  (* let inst_adc a m sr = *)
+  (* if sr land 0b0000_1000 = 0b0000_0000 *)
+  (* then ( *)
+  (* let res = a + m + (sr land 0x01) in *)
+  (* let carry = (res land 0b1_0000_0000) lsr 8 in *)
+  (* let res = res land 0xFF in *)
+  (* let overflow = (a lxor res land (m lxor res) land 0x80) lsr 1 in *)
+  (* let res = res land 0xFF in *)
+  (* let sr1 = set_nz sr res in *)
+  (* let sr2 = sr1 land lnot 0b0000_0001 lor (carry land 0b0000_0001) in *)
+  (* let sr3 = sr2 land lnot 0b0100_0000 lor (overflow land 0b0100_0000) in *)
+  (* res land 0xFF, sr3) *)
+  (* else ( *)
+  (* let a_low = a land 0xF in *)
+  (* let a_high = a land 0xF0 in *)
+  (* let m_low = m land 0xF in *)
+  (* let m_high = m land 0xF0 in *)
+  (* let res_low = a_low + m_low + (sr land 0x01) in *)
+  (* let carry_low = if res_low > 9 then 0x06 else 0x00 in *)
+  (* let res_low = res_low + carry_low in *)
+  (* let res_high = a_high + m_high + res_low in *)
+  (* let carry_high = if res_high land 0xFF0 > 0x90 then 0x60 else 0 in *)
+  (* let res_binary = res_high + carry_high in *)
+  (* let carry = (res_binary land 0b1_0000_0000) lsr 8 in *)
+  (* let res_binary = res_binary land 0xFF in *)
+  (* let overflow = (a lxor res_binary land (m lxor res_binary) land 0x80) lsr 1 in *)
+  (* let sr = set_nz sr res_binary in *)
+  (* let sr = sr land lnot 0b0000_0001 lor (carry land 0b0000_0001) in *)
+  (* let sr = sr land lnot 0b0100_0000 lor (overflow land 0b0100_0000) in *)
+  (* let res = res_low land 0x0F lor (res_binary land 0xF0) in *)
+  (* res, sr) *)
+  (* ;; *)
+
   let inst_adc a m sr =
-    if sr land 0b0000_1000 = 0b0000_0000
-    then (
-      let res = a + m + (sr land 0x01) in
-      let carry = (res land 0b1_0000_0000) lsr 8 in
-      let res = res land 0xFF in
-      let overflow = (a lxor res land (m lxor res) land 0x80) lsr 1 in
-      let res = res land 0xFF in
-      let sr1 = set_nz sr res in
-      let sr2 = sr1 land lnot 0b0000_0001 lor (carry land 0b0000_0001) in
-      let sr3 = sr2 land lnot 0b0100_0000 lor (overflow land 0b0100_0000) in
-      res land 0xFF, sr3)
-    else (
-      let a_low = a land 0xF in
-      let a_high = a land 0xF0 in
-      let m_low = m land 0xF in
-      let m_high = m land 0xF0 in
-      let res_low = a_low + m_low + (sr land 0x01) in
-      let carry_low = if res_low > 9 then 0x06 else 0x00 in
-      let res_low = res_low + carry_low in
-      let res_high = a_high + m_high + res_low in
-      let carry_high = if res_high land 0xFF0 > 0x90 then 0x60 else 0 in
-      let res_binary = res_high + carry_high in
-      let carry = (res_binary land 0b1_0000_0000) lsr 8 in
-      let res_binary = res_binary land 0xFF in
-      let overflow = (a lxor res_binary land (m lxor res_binary) land 0x80) lsr 1 in
-      let sr = set_nz sr res_binary in
-      let sr = sr land lnot 0b0000_0001 lor (carry land 0b0000_0001) in
-      let sr = sr land lnot 0b0100_0000 lor (overflow land 0b0100_0000) in
-      let res = res_low land 0x0F lor (res_binary land 0xF0) in
-      res, sr)
+    let res, flags = Alu.compute { a; b = m; op = Alu.ADD; carryin = sr land 0x01 } in
+    res, sr land 0b0011_1100 lor (flags land 0b1100_0011)
   ;;
 
   let inst_sbc a m sr =
-    let m = (0xFF - m) land 0xFF in
-    inst_adc a m sr
+    let res, flags =
+      Alu.compute { a; b = m; op = Alu.SUBSTRACT; carryin = sr land 0x01 }
+    in
+    res, sr land 0b0011_1100 lor (flags land 0b1100_0011)
   ;;
 
   let inst_bit a m sr =
@@ -518,66 +510,48 @@ module Cpu = struct
     a, sr
   ;;
 
-  (* let inst_cmp a m _ = *)
-  (* let res = (a - m) land 0xFF in *)
-  (* let carry = if a >= m then 0b0000_0001 else 0b0000_0000 in *)
-  (* res, set_nz carry res *)
-  (* ;; *)
-
   let inst_cmp a m sr =
-    let sr' = sr land lnot 0b0000_1001 lor 0b0000_0001 in
-    let res, sr'' = inst_sbc a m sr' in
-    res, sr'' land 0b1000_0011 lor (sr land 0b0111_1100)
+    let res, flags = Alu.compute { a; b = m; op = Alu.COMPARE; carryin = 0x00 } in
+    res, sr land 0b0111_1100 lor (flags land 0b1000_0011)
   ;;
 
   let inst_inc m sr =
-    let res = (m + 1) land 0xFF in
-    let sr = set_nz sr res in
-    res, sr
+    let res, flags = Alu.compute { a = m; b = 0; op = Alu.INCREMENT; carryin = 0x01 } in
+    res, sr land 0b0111_1101 lor (flags land 0b1000_0010)
   ;;
 
   let inst_dec m sr =
-    let res = (m - 1) land 0xFF in
-    let sr = set_nz sr res in
-    res, sr
+    let res, flags = Alu.compute { a = m; b = 0; op = Alu.DECREMENT; carryin = 0x01 } in
+    res, sr land 0b0111_1101 lor (flags land 0b1000_0010)
   ;;
 
   let inst_asl a sr =
-    let res = a lsl 1 in
-    let carry = (res land 0b1_0000_0000) lsr 8 in
-    let res = res land 0xFF in
-    let sr = set_nz sr res in
-    let sr = sr land lnot 0b0000_0001 lor (carry land 0b0000_0001) in
-    res, sr
+    let res, flags = Alu.compute { a; b = 0; op = Alu.SHIFT_LEFT; carryin = 0x00 } in
+    res, sr land 0b0111_1100 lor (flags land 0b1000_0011)
   ;;
 
   let inst_rol a sr =
-    let current_carry = sr land 0b0000_0001 in
-    let res = a lsl 1 in
-    let carry = (res land 0b1_0000_0000) lsr 8 in
-    let res = res land 0xFF land lnot 0b0000_0001 lor (current_carry land 0b0000_0001) in
-    let sr = set_nz sr res in
-    let sr = sr land lnot 0b0000_0001 lor (carry land 0b0000_0001) in
-    res, sr
+    let res, flags =
+      Alu.compute { a; b = 0; op = Alu.ROTATE_LEFT; carryin = sr land 0x01 }
+    in
+    res, sr land 0b0111_1100 lor (flags land 0b1000_0011)
   ;;
 
   let inst_lsr a sr =
-    let res = a lsr 1 in
-    let carry = a land 0b0000_0001 in
-    let res = res land 0xFF in
-    let sr = set_nz sr res in
-    let sr = sr land lnot 0b0000_0001 lor (carry land 0b0000_0001) in
-    res, sr
+    let res, flags = Alu.compute { a; b = 0; op = Alu.SHIFT_RIGHT; carryin = 0x00 } in
+    res, sr land 0b0111_1100 lor (flags land 0b1000_0011)
   ;;
 
   let inst_ror a sr =
-    let current_carry = (sr land 0b0000_0001) lsl 7 in
-    let res = (a lsr 1) land lnot 0b1000_0000 lor (current_carry land 0b1000_0000) in
-    let carry = a land 0b0000_0001 in
-    let res = res land 0xFF in
-    let sr = set_nz sr res in
-    let sr = sr land lnot 0b0000_0001 lor (carry land 0b0000_0001) in
-    res, sr
+    let res, flags =
+      Alu.compute { a; b = 0; op = Alu.ROTATE_RIGHT; carryin = sr land 0x01 }
+    in
+    res, sr land 0b0111_1100 lor (flags land 0b1000_0011)
+  ;;
+
+  let inst_pass a sr =
+    let res, flags = Alu.compute { a; b = 0; op = Alu.PASS; carryin = 0x00 } in
+    res, sr land 0b0111_1101 lor (flags land 0b1000_0010)
   ;;
 
   (* TODO : handle R/W and AEC *)
@@ -620,8 +594,8 @@ module Cpu = struct
                    { cpu with
                      ir = brk
                    ; address = pc - 2
-                   ; pc = pc - 2
-                   ; sr = cpu.sr lor 0b0000_0100
+                   ; pc = pc - 2 (* ; sr = cpu.sr lor 0b0000_0100 *)
+                   ; sr = cpu.sr
                    ; rw = true
                    ; cycle = 2
                    }
@@ -706,58 +680,21 @@ module Cpu = struct
                let y, sr = inst_dec cpu.y cpu.sr in
                Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
              | TAX ->
-               Some
-                 { cpu with
-                   x = cpu.a
-                 ; sr = set_nz cpu.sr cpu.a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let x, sr = inst_pass cpu.a cpu.sr in
+               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
              | TXA ->
-               Some
-                 { cpu with
-                   a = cpu.x
-                 ; sr = set_nz cpu.sr cpu.x
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass cpu.x cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | TAY ->
-               Some
-                 { cpu with
-                   y = cpu.a
-                 ; sr = set_nz cpu.sr cpu.a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let y, sr = inst_pass cpu.a cpu.sr in
+               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
              | TYA ->
-               Some
-                 { cpu with
-                   a = cpu.y
-                 ; sr = set_nz cpu.sr cpu.y
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | TXS ->
-               Some
-                 { cpu with
-                   sp = cpu.x (* ; sr = set_nz cpu.sr cpu.x *)
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass cpu.y cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+             | TXS -> Some { cpu with sp = cpu.x; address = cpu.pc; rw = true; cycle = 1 }
              | TSX ->
-               Some
-                 { cpu with
-                   x = cpu.sp
-                 ; sr = set_nz cpu.sr cpu.sp
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let x, sr = inst_pass cpu.sp cpu.sr in
+               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
              | PHA ->
                let sp = (cpu.sp - 1) land 0xFF in
                Some
@@ -960,40 +897,44 @@ module Cpu = struct
              | BIT -> Some { cpu with address = pc; pcl; pc; rw = true; cycle = 3 }
              | _ -> failwith "ABSOLUTE Cycle 2 Not implemnetd")
           | IMMEDIATE ->
-            let data = cpu.data in
             let pc = cpu.pc + 1 in
-            let a, x, y, sr =
-              match cpu.ir.inst with
-              | LDA -> data, cpu.x, cpu.y, set_nz cpu.sr data
-              | ADC ->
-                let a, sr = inst_adc cpu.a data cpu.sr in
-                a, cpu.x, cpu.y, sr
-              | SBC ->
-                let a, sr = inst_sbc cpu.a data cpu.sr in
-                a, cpu.x, cpu.y, sr
-              | CMP ->
-                let _, sr = inst_cmp cpu.a data cpu.sr in
-                cpu.a, cpu.x, cpu.y, sr
-              | CPX ->
-                let _, sr = inst_cmp cpu.x data cpu.sr in
-                cpu.a, cpu.x, cpu.y, sr
-              | CPY ->
-                let _, sr = inst_cmp cpu.y data cpu.sr in
-                cpu.a, cpu.x, cpu.y, sr
-              | AND ->
-                let a = cpu.a land data in
-                a, cpu.x, cpu.y, set_nz cpu.sr a
-              | EOR ->
-                let a = cpu.a lxor data in
-                a, cpu.x, cpu.y, set_nz cpu.sr a
-              | ORA ->
-                let a = cpu.a lor data in
-                a, cpu.x, cpu.y, set_nz cpu.sr a
-              | LDX -> cpu.a, data, cpu.y, set_nz cpu.sr data
-              | LDY -> cpu.a, cpu.x, data, set_nz cpu.sr data
-              | _ -> failwith "IMMEDIATE Not implemented"
-            in
-            Some { cpu with a; x; y; sr; rw = true; address = pc; pc; cycle = 1 }
+            (match cpu.ir.inst with
+             | LDA ->
+               let a, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+             | ADC ->
+               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
+               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+             | SBC ->
+               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
+               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+             | CMP ->
+               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
+               Some { cpu with sr; address = pc; pc; rw = true; cycle = 1 }
+             | CPX ->
+               let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
+               Some { cpu with sr; address = pc; pc; rw = true; cycle = 1 }
+             | CPY ->
+               let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
+               Some { cpu with sr; address = pc; pc; rw = true; cycle = 1 }
+             | AND ->
+               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+             | EOR ->
+               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+             | ORA ->
+               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+             | LDX ->
+               let x, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with x; sr; address = pc; pc; rw = true; cycle = 1 }
+             | LDY ->
+               let y, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with y; sr; address = pc; pc; rw = true; cycle = 1 }
+             | _ -> failwith "IMMEDIATE Not implemented")
+            (* in *)
+            (* Some { cpu with a; x; y; sr; rw = true; address = pc; pc; cycle = 1 } *)
           | _ -> failwith "Not implemented")
        | 3 ->
          (match cpu.ir.mode with
@@ -1041,91 +982,40 @@ module Cpu = struct
           | ZEROPAGE ->
             (match cpu.ir.inst with
              | LDA ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   a = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | LDX ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   x = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let x, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
              | LDY ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   y = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let y, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
              | EOR ->
-               let data = cpu.data in
-               let a = cpu.a lxor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | AND ->
-               let data = cpu.data in
-               let a = cpu.a land data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ORA ->
-               let data = cpu.data in
-               let a = cpu.a lor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ADC ->
-               let data = cpu.data in
-               let a, sr = inst_adc cpu.a data cpu.sr in
+               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | SBC ->
-               let data = cpu.data in
-               let a, sr = inst_sbc cpu.a data cpu.sr in
+               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | CMP ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.a data cpu.sr in
+               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | CPX ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.x data cpu.sr in
+               let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | CPY ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.y data cpu.sr in
+               let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | BIT ->
-               let data = cpu.data in
-               let _, sr = inst_bit cpu.a data cpu.sr in
+               let _, sr = inst_bit cpu.a cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | STA ->
                let data = cpu.a in
@@ -1268,14 +1158,8 @@ module Cpu = struct
           | IMPLIED ->
             (match cpu.ir.inst with
              | PLA ->
-               Some
-                 { cpu with
-                   a = cpu.data
-                 ; sr = set_nz cpu.sr cpu.data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | PLP ->
                Some
                  { cpu with
@@ -1288,7 +1172,8 @@ module Cpu = struct
              | BRK ->
                let sp = (cpu.sp - 1) land 0xFF in
                let address = 0x0100 + sp in
-               Some { cpu with address; data = cpu.sr; sp; rw = cpu.reset; cycle = 5 }
+               let sr = cpu.sr lor 0b0000_0100 in
+               Some { cpu with address; data = cpu.sr; sr; sp; rw = cpu.reset; cycle = 5 }
              | RTS ->
                let pcl = cpu.data in
                let sp = (cpu.sp + 1) land 0xFF in
@@ -1318,87 +1203,37 @@ module Cpu = struct
           | ZEROPAGEX ->
             (match cpu.ir.inst with
              | LDA ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   a = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | LDX ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   x = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let x, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
              | LDY ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   y = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let y, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
              | EOR ->
-               let data = cpu.data in
-               let a = cpu.a lxor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | AND ->
-               let data = cpu.data in
-               let a = cpu.a land data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ORA ->
-               let data = cpu.data in
-               let a = cpu.a lor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ADC ->
-               let data = cpu.data in
-               let a, sr = inst_adc cpu.a data cpu.sr in
+               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | SBC ->
-               let data = cpu.data in
-               let a, sr = inst_sbc cpu.a data cpu.sr in
+               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | CMP ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.a data cpu.sr in
+               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | CPX ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.x data cpu.sr in
+               let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | CPY ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.y data cpu.sr in
+               let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | BIT ->
                let data = cpu.data in
@@ -1435,15 +1270,8 @@ module Cpu = struct
           | ZEROPAGEY ->
             (match cpu.ir.inst with
              | LDX ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   x = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let x, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
              | STX ->
                let data = cpu.x in
                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
@@ -1451,87 +1279,37 @@ module Cpu = struct
           | ABSOLUTE ->
             (match cpu.ir.inst with
              | LDA ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   a = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | LDX ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   x = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let x, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
              | LDY ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   y = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let y, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
              | EOR ->
-               let data = cpu.data in
-               let a = cpu.a lxor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | AND ->
-               let data = cpu.data in
-               let a = cpu.a land data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ORA ->
-               let data = cpu.data in
-               let a = cpu.a lor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ADC ->
-               let data = cpu.data in
-               let a, sr = inst_adc cpu.a data cpu.sr in
+               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | SBC ->
-               let data = cpu.data in
-               let a, sr = inst_sbc cpu.a data cpu.sr in
+               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | CMP ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.a data cpu.sr in
+               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | CPX ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.x data cpu.sr in
+               let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | CPY ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.y data cpu.sr in
+               let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | BIT ->
                let data = cpu.data in
@@ -1584,69 +1362,28 @@ module Cpu = struct
             else (
               match cpu.ir.inst with
               | LDA ->
-                let data = cpu.data in
-                Some
-                  { cpu with
-                    a = data
-                  ; sr = set_nz cpu.sr data
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | LDY ->
-                let data = cpu.data in
-                Some
-                  { cpu with
-                    y = data
-                  ; sr = set_nz cpu.sr data
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let y, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
               | EOR ->
-                let data = cpu.data in
-                let a = cpu.a lxor data in
-                Some
-                  { cpu with
-                    a
-                  ; sr = set_nz cpu.sr a
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | AND ->
-                let data = cpu.data in
-                let a = cpu.a land data in
-                Some
-                  { cpu with
-                    a
-                  ; sr = set_nz cpu.sr a
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | ORA ->
-                let data = cpu.data in
-                let a = cpu.a lor data in
-                Some
-                  { cpu with
-                    a
-                  ; sr = set_nz cpu.sr a
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | ADC ->
-                let data = cpu.data in
-                let a, sr = inst_adc cpu.a data cpu.sr in
+                let a, sr = inst_adc cpu.a cpu.data cpu.sr in
                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | SBC ->
-                let data = cpu.data in
-                let a, sr = inst_sbc cpu.a data cpu.sr in
+                let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | CMP ->
-                let data = cpu.data in
-                let _, sr = inst_cmp cpu.a data cpu.sr in
+                let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                 Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
               | STA -> Some { cpu with data = cpu.a; rw = false; cycle = 5 }
               | ASL | LSR | ROR | ROL | INC | DEC ->
@@ -1666,69 +1403,28 @@ module Cpu = struct
             else (
               match cpu.ir.inst with
               | LDA ->
-                let data = cpu.data in
-                Some
-                  { cpu with
-                    a = data
-                  ; sr = set_nz cpu.sr data
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | LDX ->
-                let data = cpu.data in
-                Some
-                  { cpu with
-                    x = data
-                  ; sr = set_nz cpu.sr data
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let x, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
               | EOR ->
-                let data = cpu.data in
-                let a = cpu.a lxor data in
-                Some
-                  { cpu with
-                    a
-                  ; sr = set_nz cpu.sr a
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | AND ->
-                let data = cpu.data in
-                let a = cpu.a land data in
-                Some
-                  { cpu with
-                    a
-                  ; sr = set_nz cpu.sr a
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | ORA ->
-                let data = cpu.data in
-                let a = cpu.a lor data in
-                Some
-                  { cpu with
-                    a
-                  ; sr = set_nz cpu.sr a
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | ADC ->
-                let data = cpu.data in
-                let a, sr = inst_adc cpu.a data cpu.sr in
+                let a, sr = inst_adc cpu.a cpu.data cpu.sr in
                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | SBC ->
-                let data = cpu.data in
-                let a, sr = inst_sbc cpu.a data cpu.sr in
+                let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | CMP ->
-                let data = cpu.data in
-                let _, sr = inst_cmp cpu.a data cpu.sr in
+                let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                 Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
               | STA -> Some { cpu with data = cpu.a; rw = false; cycle = 5 }
               | _ -> failwith "Not implemened")
@@ -1799,59 +1495,25 @@ module Cpu = struct
             else (
               match cpu.ir.inst with
               | LDA ->
-                let data = cpu.data in
-                Some
-                  { cpu with
-                    a = data
-                  ; sr = set_nz cpu.sr data
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | EOR ->
-                let data = cpu.data in
-                let a = cpu.a lxor data in
-                Some
-                  { cpu with
-                    a
-                  ; sr = set_nz cpu.sr a
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | AND ->
-                let data = cpu.data in
-                let a = cpu.a land data in
-                Some
-                  { cpu with
-                    a
-                  ; sr = set_nz cpu.sr a
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | ORA ->
-                let data = cpu.data in
-                let a = cpu.a lor data in
-                Some
-                  { cpu with
-                    a
-                  ; sr = set_nz cpu.sr a
-                  ; address = cpu.pc
-                  ; rw = true
-                  ; cycle = 1
-                  }
+                let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | ADC ->
-                let data = cpu.data in
-                let a, sr = inst_adc cpu.a data cpu.sr in
+                let a, sr = inst_adc cpu.a cpu.data cpu.sr in
                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | SBC ->
-                let data = cpu.data in
-                let a, sr = inst_sbc cpu.a data cpu.sr in
+                let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
               | CMP ->
-                let data = cpu.data in
-                let _, sr = inst_cmp cpu.a data cpu.sr in
+                let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                 Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
               | STA -> Some { cpu with data = cpu.a; rw = false; cycle = 6 }
               | _ -> failwith "Not implemened")
@@ -1871,69 +1533,28 @@ module Cpu = struct
           | ABSOLUTEX ->
             (match cpu.ir.inst with
              | LDA ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   a = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | LDY ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   y = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let y, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
              | EOR ->
-               let data = cpu.data in
-               let a = cpu.a lxor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | AND ->
-               let data = cpu.data in
-               let a = cpu.a land data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ORA ->
-               let data = cpu.data in
-               let a = cpu.a lor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ADC ->
-               let data = cpu.data in
-               let a, sr = inst_adc cpu.a data cpu.sr in
+               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | SBC ->
-               let data = cpu.data in
-               let a, sr = inst_sbc cpu.a data cpu.sr in
+               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | CMP ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.a data cpu.sr in
+               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | STA ->
                let data = cpu.a in
@@ -1944,73 +1565,32 @@ module Cpu = struct
           | ABSOLUTEY ->
             (match cpu.ir.inst with
              | LDA ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   a = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | LDX ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   x = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | EOR ->
-               let data = cpu.data in
-               let a = cpu.a lxor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | AND ->
-               let data = cpu.data in
-               let a = cpu.a land data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | ORA ->
-               let data = cpu.data in
-               let a = cpu.a lor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | ADC ->
-               let data = cpu.data in
-               let a, sr = inst_adc cpu.a data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | SBC ->
-               let data = cpu.data in
-               let a, sr = inst_sbc cpu.a data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CMP ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.a data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+               let x, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
              | STA ->
                let data = cpu.a in
                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+             | EOR ->
+               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+             | AND ->
+               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+             | ORA ->
+               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+             | ADC ->
+               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+             | SBC ->
+               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+             | CMP ->
+               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
+               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | _ -> failwith "Not implemened")
           | _ -> failwith "Addressing not implemented")
        | 6 ->
@@ -2039,59 +1619,28 @@ module Cpu = struct
           | INDEXEDINDIRECT ->
             (match cpu.ir.inst with
              | LDA ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   a = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+             | LDX ->
+               let x, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
              | EOR ->
-               let data = cpu.data in
-               let a = cpu.a lxor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | AND ->
-               let data = cpu.data in
-               let a = cpu.a land data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ORA ->
-               let data = cpu.data in
-               let a = cpu.a lor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ADC ->
-               let data = cpu.data in
-               let a, sr = inst_adc cpu.a data cpu.sr in
+               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | SBC ->
-               let data = cpu.data in
-               let a, sr = inst_sbc cpu.a data cpu.sr in
+               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | CMP ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.a data cpu.sr in
+               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | STA ->
                let data = cpu.a in
@@ -2100,59 +1649,25 @@ module Cpu = struct
           | INDIRECTINDEXED ->
             (match cpu.ir.inst with
              | LDA ->
-               let data = cpu.data in
-               Some
-                 { cpu with
-                   a = data
-                 ; sr = set_nz cpu.sr data
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass cpu.data cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | EOR ->
-               let data = cpu.data in
-               let a = cpu.a lxor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | AND ->
-               let data = cpu.data in
-               let a = cpu.a land data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ORA ->
-               let data = cpu.data in
-               let a = cpu.a lor data in
-               Some
-                 { cpu with
-                   a
-                 ; sr = set_nz cpu.sr a
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
+               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | ADC ->
-               let data = cpu.data in
-               let a, sr = inst_adc cpu.a data cpu.sr in
+               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | SBC ->
-               let data = cpu.data in
-               let a, sr = inst_sbc cpu.a data cpu.sr in
+               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
              | CMP ->
-               let data = cpu.data in
-               let _, sr = inst_cmp cpu.a data cpu.sr in
+               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
              | STA ->
                let data = cpu.a in
