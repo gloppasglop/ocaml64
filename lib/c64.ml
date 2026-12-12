@@ -366,7 +366,7 @@ module Computer = struct
     (* During the first cycle of an struction we need to read from memory we take the value on the bus put it on the data pins of the cpu *)
     (* TODO: Add a mapping function to access the correct bank *)
     (* let cia1_pa, cia1_pb = keypressed_to_ports 0xFF 0xFF KEY_Q in *)
-    let cia1_pa, cia1_pb = keypressed_to_ports cia1.pa cia1.pb KEY_Q in
+    let cia1_pa, cia1_pb = keypressed_to_ports cia1.pa cia1.pb KEY_A in
     let phy2 = cpu.phy2 in
     (* let bus' = { bus with address = cpu.address } in *)
     let computer =
@@ -399,140 +399,136 @@ module Computer = struct
           }
       | true ->
         (* TODO: Handle RDY correctly . See VIC-II timing info*)
-        (match cpu.rdy with
-         | true ->
-           let operand =
-             if cpu.cycle = 1
-             then (
-               (* Read the next two bytes from memory *)
-               (* Even if it makes no sense. This is just for debug instruction printing *)
-               let oplow = Mem.read mem ((bus.address + 1) land 0xFFFF) in
-               let ophigh = Mem.read mem ((bus.address + 2) land 0xFFFF) in
-               (ophigh lsl 8) lor oplow)
-             else operand
-           in
-           let cpu' = tick (Some { cpu with data = bus.data; address = bus.address }) in
-           (match cpu' with
-            | None -> None
-            | Some cpu' ->
-              let rs = cpu'.address land 0x000F in
-              (match cpu'.rw with
-               | true ->
-                 let cia1 =
-                   Cia.tick
-                     { cia1 with
-                       phy2
-                     ; csb = not (cpu'.address land 0xFF00 = 0xDC00)
-                     ; rw =
-                         cpu'.rw
-                         (* TODO : Chect if we need to do something different depending on ddr *)
-                     ; pa = cia1_pa
-                     ; pb = cia1_pb
-                     ; rs
-                     }
-                 in
-                 let cia2 =
-                   Cia.tick
-                     { cia2 with
-                       phy2
-                     ; csb = not (cpu'.address land 0xFF00 = 0xDD00)
-                     ; rw =
-                         cpu'.rw
-                         (* TODO : Chect if we need to do something different depending on ddr *)
-                     ; rs
-                     }
-                 in
-                 let data =
-                   (* TODO: TEMPORARY HACK *)
-                   match cpu'.address land 0xFF00 with
-                   | 0xDC00 ->
-                     Mem.write mem cpu'.address cia1.data;
-                     cia1.data
-                   | 0xDD00 ->
-                     Mem.write mem cpu'.address cia2.data;
-                     cia2.data
-                   (* In fact it is DC012 that must be zero until with have VIC *)
-                   | 0xD000 -> 0
-                   | _ -> Mem.read mem cpu'.address
-                 in
-                 let irq = (not cia1.irqb) || not cia2.irqb in
+        let operand =
+          if cpu.cycle = 1
+          then (
+            (* Read the next two bytes from memory *)
+            (* Even if it makes no sense. This is just for debug instruction printing *)
+            let oplow = Mem.read mem ((bus.address + 1) land 0xFFFF) in
+            let ophigh = Mem.read mem ((bus.address + 2) land 0xFFFF) in
+            (ophigh lsl 8) lor oplow)
+          else operand
+        in
+        let cpu' = tick (Some { cpu with data = bus.data; address = bus.address }) in
+        (match cpu' with
+         | None -> None
+         | Some cpu' ->
+           let rs = cpu'.address land 0x000F in
+           (match cpu'.rw with
+            | true ->
+              let cia1 =
+                Cia.tick
+                  { cia1 with
+                    phy2
+                  ; csb = not (cpu'.address land 0xFF00 = 0xDC00)
+                  ; rw =
+                      cpu'.rw
+                      (* TODO : Chect if we need to do something different depending on ddr *)
+                  ; pa = cia1_pa
+                  ; pb = cia1_pb
+                  ; rs
+                  }
+              in
+              let cia2 =
+                Cia.tick
+                  { cia2 with
+                    phy2
+                  ; csb = not (cpu'.address land 0xFF00 = 0xDD00)
+                  ; rw =
+                      cpu'.rw
+                      (* TODO : Chect if we need to do something different depending on ddr *)
+                  ; rs
+                  }
+              in
+              let data =
+                (* TODO: TEMPORARY HACK *)
+                match cpu'.address land 0xFF00 with
+                | 0xDC00 ->
+                  Mem.write mem cpu'.address cia1.data;
+                  cia1.data
+                | 0xDD00 ->
+                  Mem.write mem cpu'.address cia2.data;
+                  cia2.data
+                (* In fact it is DC012 that must be zero until with have VIC *)
+                | 0xD000 -> 0
+                | _ -> Mem.read mem cpu'.address
+              in
+              let irq = (not cia1.irqb) || not cia2.irqb in
+              Some
+                { cpu = { cpu' with phy2 = false; address = cpu'.address; data; irq }
+                ; bus = { address = cpu'.address; data }
+                ; mem
+                ; operand
+                ; cia1
+                ; cia2
+                }
+            | false ->
+              let cia1 =
+                (* printf *)
+                (* "Before calling write phy2: %b %04X %02X %02X rw: %b csb: %b\n" *)
+                (* phy2 *)
+                (* cpu'.address *)
+                (* rs *)
+                (* cpu'.data *)
+                (* cpu'.rw *)
+                (* (not (cpu'.address land 0xFF00 = 0xDC00)); *)
+                Cia.tick
+                  { cia1 with
+                    phy2
+                  ; csb = not (cpu'.address land 0xFF00 = 0xDC00)
+                  ; rw = cpu'.rw
+                  ; rs
+                    (* TODO : Chect if we need to do something different depending on ddr *)
+                  ; pa = cia1_pa
+                  ; pb = cia1_pb
+                  ; data = cpu'.data
+                  }
+              in
+              let cia2 =
+                Cia.tick
+                  { cia2 with
+                    phy2
+                  ; csb = not (cpu'.address land 0xFF00 = 0xDD00)
+                  ; rw = cpu'.rw
+                  ; rs
+                    (* TODO : Chect if we need to do something different depending on ddr *)
+                  ; data = cpu'.data
+                  }
+              in
+              let irq = (not cia1.irqb) || not cia2.irqb in
+              (match cpu'.address with
+               | 0xDC00 | 0xDD00 ->
+                 Mem.write mem cpu'.address cpu'.data;
                  Some
-                   { cpu = { cpu' with phy2 = false; address = cpu'.address; data; irq }
-                   ; bus = { address = cpu'.address; data }
+                   { cpu =
+                       { cpu' with
+                         phy2 = false
+                       ; address = cpu'.address
+                       ; data = cpu'.data
+                       ; irq
+                       }
+                   ; bus = { address = cpu'.address; data = cpu'.data }
                    ; mem
                    ; operand
                    ; cia1
                    ; cia2
                    }
-               | false ->
-                 let cia1 =
-                   (* printf *)
-                   (* "Before calling write phy2: %b %04X %02X %02X rw: %b csb: %b\n" *)
-                   (* phy2 *)
-                   (* cpu'.address *)
-                   (* rs *)
-                   (* cpu'.data *)
-                   (* cpu'.rw *)
-                   (* (not (cpu'.address land 0xFF00 = 0xDC00)); *)
-                   Cia.tick
-                     { cia1 with
-                       phy2
-                     ; csb = not (cpu'.address land 0xFF00 = 0xDC00)
-                     ; rw = cpu'.rw
-                     ; rs
-                       (* TODO : Chect if we need to do something different depending on ddr *)
-                     ; pa = cia1_pa
-                     ; pb = cia1_pb
-                     ; data = cpu'.data
-                     }
-                 in
-                 let cia2 =
-                   Cia.tick
-                     { cia2 with
-                       phy2
-                     ; csb = not (cpu'.address land 0xFF00 = 0xDD00)
-                     ; rw = cpu'.rw
-                     ; rs
-                       (* TODO : Chect if we need to do something different depending on ddr *)
-                     ; data = cpu'.data
-                     }
-                 in
-                 let irq = (not cia1.irqb) || not cia2.irqb in
-                 (match cpu'.address with
-                  | 0xDC00 | 0xDD00 ->
-                    Mem.write mem cpu'.address cpu'.data;
-                    Some
-                      { cpu =
-                          { cpu' with
-                            phy2 = false
-                          ; address = cpu'.address
-                          ; data = cpu'.data
-                          ; irq
-                          }
-                      ; bus = { address = cpu'.address; data = cpu'.data }
-                      ; mem
-                      ; operand
-                      ; cia1
-                      ; cia2
-                      }
-                  | _ ->
-                    Mem.write mem cpu'.address cpu'.data;
-                    Some
-                      { cpu =
-                          { cpu' with
-                            phy2 = false
-                          ; address = cpu'.address
-                          ; data = cpu'.data
-                          ; irq
-                          }
-                      ; bus = { address = cpu'.address; data = cpu'.data }
-                      ; mem
-                      ; operand
-                      ; cia1
-                      ; cia2
-                      })))
-         (* Not rdy. What do we do with cias*)
-         | false -> Some { operand; cpu; bus; mem; cia1; cia2 })
+               | _ ->
+                 Mem.write mem cpu'.address cpu'.data;
+                 Some
+                   { cpu =
+                       { cpu' with
+                         phy2 = false
+                       ; address = cpu'.address
+                       ; data = cpu'.data
+                       ; irq
+                       }
+                   ; bus = { address = cpu'.address; data = cpu'.data }
+                   ; mem
+                   ; operand
+                   ; cia1
+                   ; cia2
+                   })))
     in
     computer
   ;;
