@@ -560,790 +560,229 @@ module Cpu = struct
     match cpu with
     | None -> None
     | Some cpu ->
-      (match cpu.cycle with
-       | 1 ->
-         (match decode cpu.data with
-          | None -> None
-          | Some ir ->
-            let pc = cpu.pc + 1 in
-            (match ir.inst with
-             | BRK ->
-               Some
-                 { cpu with
-                   ir
-                 ; address = pc
-                 ; pc
-                 ; pch = (pc land 0xFF00) lsr 8
-                 ; pcl = pc land 0xFF
-                 ; sr = cpu.sr
-                 ; rw = true
-                 ; cycle = 2
-                 }
-             | _ ->
-               (* Check for interupts *)
-               let brk =
-                 match decode 0x00 with
-                 | None -> failwith "Impossible to decode BRK"
-                 | Some ir -> ir
-               in
-               if cpu.nmi || cpu.reset
-               then Some { cpu with ir = brk; address = pc; pc; rw = true; cycle = 2 }
-               else if cpu.irq && cpu.sr land 0b0000_0100 != 0b0000_0100
-               then
-                 Some
-                   { cpu with
-                     ir = brk
-                   ; address = pc - 2
-                   ; pc = pc - 2 (* ; sr = cpu.sr lor 0b0000_0100 *)
-                   ; sr = cpu.sr
-                   ; rw = true
-                   ; cycle = 2
-                   }
-               else Some { cpu with ir; address = pc; pc; rw = true; cycle = 2 }))
-       | 2 ->
-         (match cpu.ir.mode with
-          | INDIRECT ->
-            let pcl = cpu.data in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | JMP -> Some { cpu with address = pc; pcl; pc; rw = true; cycle = 3 }
-             | _ -> failwith "Invalid INDIRECT instruction")
-          | IMPLIED ->
-            (match cpu.ir.inst with
-             | NOP -> Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
-             | CLC ->
-               Some
-                 { cpu with
-                   sr = cpu.sr land lnot 0b0000_0001
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | SEC ->
-               Some
-                 { cpu with
-                   sr = cpu.sr lor 0b0000_0001
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | CLD ->
-               Some
-                 { cpu with
-                   sr = cpu.sr land lnot 0b0000_1000
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | SED ->
-               Some
-                 { cpu with
-                   sr = cpu.sr lor 0b0000_1000
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | CLI ->
-               Some
-                 { cpu with
-                   sr = cpu.sr land lnot 0b0000_0100
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | SEI ->
-               Some
-                 { cpu with
-                   sr = cpu.sr lor 0b0000_0100
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | CLV ->
-               Some
-                 { cpu with
-                   sr = cpu.sr land lnot 0b0100_0000
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | INX ->
-               let x, sr = inst_inc cpu.x cpu.sr in
-               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | INY ->
-               let y, sr = inst_inc cpu.y cpu.sr in
-               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | DEX ->
-               let x, sr = inst_dec cpu.x cpu.sr in
-               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | DEY ->
-               let y, sr = inst_dec cpu.y cpu.sr in
-               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | TAX ->
-               let x, sr = inst_pass cpu.a cpu.sr in
-               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | TXA ->
-               let a, sr = inst_pass cpu.x cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | TAY ->
-               let y, sr = inst_pass cpu.a cpu.sr in
-               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | TYA ->
-               let a, sr = inst_pass cpu.y cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | TXS -> Some { cpu with sp = cpu.x; address = cpu.pc; rw = true; cycle = 1 }
-             | TSX ->
-               let x, sr = inst_pass cpu.sp cpu.sr in
-               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | PHA ->
-               let sp = (cpu.sp - 1) land 0xFF in
-               Some
-                 { cpu with
-                   address = 0x100 + cpu.sp
-                 ; data = cpu.a
-                 ; sp
-                 ; rw = false
-                 ; cycle = 3
-                 }
-             | PLA ->
-               let sp = (cpu.sp + 1) land 0xFF in
-               (* Some { cpu with address = 0x100 + cpu.sp; sp; rw = true; cycle = 3 } *)
-               Some { cpu with address = 0x100 + sp; sp; rw = true; cycle = 3 }
-             | RTS -> Some { cpu with address = 0x100 + cpu.sp; rw = true; cycle = 3 }
-             | RTI -> Some { cpu with address = 0x100 + cpu.sp; rw = true; cycle = 3 }
-             | BRK ->
-               let pc = cpu.pc + 1 in
-               let pch = (pc land 0xFF00) lsr 8 in
-               let pcl = pc land 0xFF in
-               let address = 0x0100 + cpu.sp in
-               Some { cpu with address; pc; data = pch; pcl; pch; rw = false; cycle = 3 }
-             | PLP ->
-               let sp = (cpu.sp + 1) land 0xFF in
-               Some { cpu with address = 0x100 + sp; sp; rw = true; cycle = 3 }
-             | PHP ->
-               let sp = (cpu.sp - 1) land 0xFF in
-               Some
-                 { cpu with
-                   address = 0x100 + cpu.sp
-                 ; data = cpu.sr lor 0b0011_0000
-                 ; sp
-                 ; rw = false
-                 ; cycle = 3
-                 }
-             | _ -> failwith "Not Implemented")
-          | ACCUMULATOR ->
-            let a, sr =
-              match cpu.ir.inst with
-              | ASL -> inst_asl cpu.a cpu.sr
-              | LSR -> inst_lsr cpu.a cpu.sr
-              | ROR -> inst_ror cpu.a cpu.sr
-              | ROL -> inst_rol cpu.a cpu.sr
-              | _ -> failwith "Invalid Accumulator opcode"
-            in
-            Some { cpu with a; sr; rw = true; cycle = 1 }
-          | ZEROPAGE ->
-            let operand = cpu.data in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | STA ->
-               Some
-                 { cpu with address = operand; data = cpu.a; pc; rw = false; cycle = 3 }
-             | STX ->
-               Some
-                 { cpu with address = operand; data = cpu.x; pc; rw = false; cycle = 3 }
-             | STY ->
-               Some
-                 { cpu with address = operand; data = cpu.y; pc; rw = false; cycle = 3 }
-             | LDA
-             | LDX
-             | LDY
-             | AND
-             | ORA
-             | EOR
-             | ADC
-             | SBC
-             | ASL
-             | LSR
-             | ROR
-             | INC
-             | ROL
-             | DEC
-             | CMP
-             | CPX
-             | CPY
-             | BIT -> Some { cpu with address = operand; pc; rw = true; cycle = 3 }
-             | _ -> failwith "ZEROPAGE Cycle 2 Not implemnetd")
-          | ZEROPAGEX ->
-            let operand = cpu.data in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | STA
-             | STY
-             | LDA
-             | LDY
-             | AND
-             | ORA
-             | EOR
-             | ADC
-             | SBC
-             | ASL
-             | LSR
-             | ROR
-             | INC
-             | ROL
-             | DEC
-             | CMP
-             | CPX
-             | CPY
-             | BIT -> Some { cpu with address = operand; pc; rw = true; cycle = 3 }
-             | _ -> failwith "ZEROPAGEX Cycle 2 Not implemnetd")
-          | RELATIVE ->
-            let offset =
-              if cpu.data land 0b1000_0000 = 0b1000_0000 then cpu.data - 256 else cpu.data
-            in
-            let pcl = (cpu.pc land 0xFF) + offset in
-            let branch_taken =
-              match cpu.ir.inst with
-              | BCC -> not (cpu.sr land 0b0000_0001 = 0b0000_0001)
-              | BCS -> cpu.sr land 0b0000_0001 = 0b0000_0001
-              | BNE -> not (cpu.sr land 0b0000_0010 = 0b0000_0010)
-              | BEQ -> cpu.sr land 0b0000_0010 = 0b0000_0010
-              | BPL -> not (cpu.sr land 0b1000_0000 = 0b1000_0000)
-              | BMI -> cpu.sr land 0b1000_0000 = 0b1000_0000
-              | BVC -> not (cpu.sr land 0b0100_0000 = 0b0100_0000)
-              | BVS -> cpu.sr land 0b0100_0000 = 0b0100_0000
-              | _ -> failwith "RELATIVE Cycle 2 Not implemnetd"
-            in
-            if branch_taken
-            then (
-              let address = cpu.pc land 0xFF00 lor (pcl land 0xFF) in
-              Some { cpu with pcl; address; pc = address; rw = true; cycle = 3 })
-            else (
-              let pc = cpu.pc + 1 in
-              Some { cpu with address = pc; pc; rw = true; cycle = 1 })
-          | INDEXEDINDIRECT ->
-            let operand = cpu.data in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
-               Some { cpu with address = operand; pc; rw = true; cycle = 3 }
-             | _ -> failwith "INDEXEDINDIRECT Cycle 2 Not implemnetd")
-          | INDIRECTINDEXED ->
-            let operand = cpu.data in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
-               Some { cpu with address = operand; pc; rw = true; cycle = 3 }
-             | _ -> failwith "INDIRECTINDEXED Cycle 2 Not implemnetd")
-          | ABSOLUTEX ->
-            let pcl = cpu.data in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | STA
-             | LDA
-             | LDY
-             | AND
-             | ORA
-             | EOR
-             | ADC
-             | SBC
-             | ASL
-             | LSR
-             | ROR
-             | INC
-             | ROL
-             | DEC
-             | CMP -> Some { cpu with address = pc; pcl; pc; rw = true; cycle = 3 }
-             | _ -> failwith "ABSOLUTEY Cycle 2 Not implemnetd")
-          | ABSOLUTEY ->
-            let pcl = cpu.data in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | STA | LDA | LDX | AND | ORA | EOR | ADC | SBC | ASL | LSR | CMP ->
-               Some { cpu with address = pc; pcl; pc; rw = true; cycle = 3 }
-             | _ -> failwith "ABSOLUTEY Cycle 2 Not implemnetd")
-          | ZEROPAGEY ->
-            let operand = cpu.data in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | STX | LDX -> Some { cpu with address = operand; pc; rw = true; cycle = 3 }
-             | _ -> failwith "ZEROPAGEY Cycle 2 Not implemnetd")
-          | ABSOLUTE ->
-            let pcl = cpu.data in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | STA
-             | STX
-             | STY
-             | LDA
-             | LDX
-             | LDY
-             | AND
-             | ORA
-             | EOR
-             | ADC
-             | SBC
-             | ASL
-             | LSR
-             | ROR
-             | INC
-             | ROL
-             | DEC
-             | CMP
-             | CPX
-             | CPY
-             | JMP
-             | JSR
-             | BIT -> Some { cpu with address = pc; pcl; pc; rw = true; cycle = 3 }
-             | _ -> failwith "ABSOLUTE Cycle 2 Not implemnetd")
-          | IMMEDIATE ->
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | LDA ->
-               let a, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
-             | ADC ->
-               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
-             | SBC ->
-               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
-             | CMP ->
-               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
-               Some { cpu with sr; address = pc; pc; rw = true; cycle = 1 }
-             | CPX ->
-               let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
-               Some { cpu with sr; address = pc; pc; rw = true; cycle = 1 }
-             | CPY ->
-               let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
-               Some { cpu with sr; address = pc; pc; rw = true; cycle = 1 }
-             | AND ->
-               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
-             | EOR ->
-               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
-             | ORA ->
-               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
-             | LDX ->
-               let x, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with x; sr; address = pc; pc; rw = true; cycle = 1 }
-             | LDY ->
-               let y, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with y; sr; address = pc; pc; rw = true; cycle = 1 }
-             | _ -> failwith "IMMEDIATE Not implemented")
-            (* in *)
-            (* Some { cpu with a; x; y; sr; rw = true; address = pc; pc; cycle = 1 } *)
-          | _ -> failwith "Not implemented")
-       | 3 ->
-         (match cpu.ir.mode with
-          | INDIRECT ->
-            let pch = cpu.data in
-            let pc = cpu.pc + 1 in
-            let address = (pch lsl 8) lor cpu.pcl in
-            (match cpu.ir.inst with
-             | JMP -> Some { cpu with address; pch; pc; rw = true; cycle = 4 }
-             | _ -> failwith "Invalid INDIRECT instruction")
-          | IMPLIED ->
-            (match cpu.ir.inst with
-             | PLA | PLP -> Some { cpu with rw = true; cycle = 4 }
-             | PHA | PHP -> Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
-             | BRK ->
-               let sp = (cpu.sp - 1) land 0xFF in
-               let address = 0x0100 + sp in
-               let sr =
-                 if cpu.nmi || cpu.irq || cpu.reset
-                 then cpu.sr
-                 else cpu.sr lor 0b0011_0000
-               in
-               let rw = cpu.reset in
-               Some { cpu with address; sp; data = cpu.pcl; sr; rw; cycle = 4 }
-             | RTS | RTI ->
-               let sp = (cpu.sp + 1) land 0xFF in
-               Some { cpu with address = sp + 0x0100; sp; rw = true; cycle = 4 }
-             | _ -> failwith "Implied cycle 3 not implemented")
-          | RELATIVE ->
-            (match cpu.ir.inst with
-             | BCC | BCS | BNE | BEQ | BMI | BPL | BVS | BVC ->
-               (* Stdio.printf "Branch : pc=%04X pcl=%04X pcl= %04X\n" cpu.pc cpu.pcl cpu.pch; *)
-               if cpu.pcl > 255
-               then (
-                 let pc = (cpu.pc + 0x100 + 1) land 0xFFFF in
-                 Some { cpu with address = pc; pc; rw = true; cycle = 4 })
-               else if cpu.pcl < 0
-               then (
-                 let pc = (cpu.pc - 0x100 + 1) land 0xFFFF in
-                 Some { cpu with address = pc; pc; rw = true; cycle = 4 })
-               else (
-                 let pc = cpu.pc + 1 in
-                 Some { cpu with address = pc; pc; rw = true; cycle = 1 })
-             | _ -> failwith "Invalide RELATIVE instruction )")
-          | ZEROPAGE ->
-            (match cpu.ir.inst with
-             | LDA ->
-               let a, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | LDX ->
-               let x, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | LDY ->
-               let y, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | EOR ->
-               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | AND ->
-               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ORA ->
-               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ADC ->
-               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | SBC ->
-               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CMP ->
-               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CPX ->
-               let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CPY ->
-               let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | BIT ->
-               let _, sr = inst_bit cpu.a cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | STA ->
-               let data = cpu.a in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | STX ->
-               let data = cpu.x in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | STY ->
-               let data = cpu.y in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | ASL | LSR | ROR | ROL | INC | DEC ->
-               Some { cpu with data = cpu.data; rw = false; cycle = 4 }
-             | _ -> failwith "Not implemened")
-          | ZEROPAGEX ->
-            let pc = cpu.pc in
-            let address = (cpu.address + cpu.x) land 0xFF in
-            (match cpu.ir.inst with
-             | STA -> Some { cpu with address; data = cpu.a; pc; rw = false; cycle = 4 }
-             | STY -> Some { cpu with address; data = cpu.y; pc; rw = false; cycle = 4 }
-             | LDA
-             | LDY
-             | AND
-             | ORA
-             | EOR
-             | ADC
-             | SBC
-             | ASL
-             | LSR
-             | ROR
-             | INC
-             | ROL
-             | DEC
-             | CMP
-             | CPX
-             | CPY
-             | BIT -> Some { cpu with address; pc; rw = true; cycle = 4 }
-             | _ -> failwith "ZEROPAGEX Cycle 3 Not implemnetd")
-          | INDEXEDINDIRECT ->
-            let pc = cpu.pc in
-            let address = (cpu.address + cpu.x) land 0xFF in
-            (match cpu.ir.inst with
-             | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
-               Some { cpu with address; pc; rw = true; cycle = 4 }
-             | _ -> failwith "INDEXEDINDIRECT Cycle 3 Not implemnetd")
-          | INDIRECTINDEXED ->
-            let pcl = cpu.data in
-            let pc = cpu.pc in
-            let address = (cpu.address + 1) land 0xFF in
-            (match cpu.ir.inst with
-             | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
-               Some { cpu with address; pc; pcl; rw = true; cycle = 4 }
-             | _ -> failwith "INDIRECTINDEXED Cycle 3 Not implemnetd")
-          | ZEROPAGEY ->
-            let pc = cpu.pc in
-            let address = (cpu.address + cpu.y) land 0xFF in
-            (match cpu.ir.inst with
-             | STX -> Some { cpu with address; data = cpu.x; pc; rw = false; cycle = 4 }
-             | LDX -> Some { cpu with address; pc; rw = true; cycle = 4 }
-             | _ -> failwith "ZEROPAGEX Cycle 3 Not implemnetd")
-          | ABSOLUTE ->
-            let pch = cpu.data in
-            let address = (pch lsl 8) lor cpu.pcl in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | STA -> Some { cpu with address; data = cpu.a; pc; rw = false; cycle = 4 }
-             | STX -> Some { cpu with address; data = cpu.x; pc; rw = false; cycle = 4 }
-             | STY -> Some { cpu with address; data = cpu.y; pc; rw = false; cycle = 4 }
-             | JMP -> Some { cpu with address; pc = address; rw = true; cycle = 1 }
-             | JSR ->
-               Some
-                 { cpu with
-                   address = 0x0100 + cpu.sp
-                 ; pch
-                 ; data = (cpu.pc land 0xFF00) lsr 8
-                 ; sp = (cpu.sp - 1) land 0xFF
-                 ; rw = false
-                 ; cycle = 4
-                 }
-             | LDA
-             | LDX
-             | LDY
-             | AND
-             | ORA
-             | EOR
-             | ADC
-             | SBC
-             | ASL
-             | LSR
-             | ROR
-             | INC
-             | ROL
-             | DEC
-             | CMP
-             | CPX
-             | CPY
-             | BIT -> Some { cpu with address; pc; rw = true; cycle = 4 }
-             | _ -> failwith "ABSOLUTE Cycle 3 Not implemnetd")
-          | ABSOLUTEX ->
-            let pch = cpu.data in
-            let pcl = cpu.pcl + cpu.x in
-            let address = (pch lsl 8) lor (pcl land 0xFF) in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | STA
-             | LDA
-             | LDY
-             | AND
-             | ORA
-             | EOR
-             | ADC
-             | SBC
-             | ASL
-             | LSR
-             | ROR
-             | INC
-             | ROL
-             | DEC
-             | CMP -> Some { cpu with address; pch; pcl; pc; rw = true; cycle = 4 }
-             | _ -> failwith "ABSOLUTEX Cycle 3 Not implemnetd")
-          | ABSOLUTEY ->
-            let pch = cpu.data in
-            let pcl = cpu.pcl + cpu.y in
-            let address = (pch lsl 8) lor (pcl land 0xFF) in
-            let pc = cpu.pc + 1 in
-            (match cpu.ir.inst with
-             | STA | LDA | LDX | AND | ORA | EOR | ADC | SBC | CMP ->
-               Some { cpu with address; pch; pcl; pc; rw = true; cycle = 4 }
-             | _ -> failwith "ABSOLUTEX Cycle 3 Not implemnetd")
-          | _ -> failwith "Addressing Not implemented")
-       | 4 ->
-         (match cpu.ir.mode with
-          | INDIRECT ->
-            let pcl = cpu.data in
-            let address =
-              cpu.address land 0xFF00 lor (((cpu.address land 0xFF) + 1) land 0xFF)
-            in
-            (match cpu.ir.inst with
-             | JMP -> Some { cpu with address; pcl; rw = true; cycle = 5 }
-             | _ -> failwith "Invalid INDIRECT instruction")
-          | IMPLIED ->
-            (match cpu.ir.inst with
-             | PLA ->
-               let a, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | PLP ->
-               Some
-                 { cpu with
-                   (* sr = cpu.data land 0b1100_1111 *)
-                   sr = cpu.data lor 0b0011_0000 land 0b1110_1111
-                 ; address = cpu.pc
-                 ; rw = true
-                 ; cycle = 1
-                 }
-             | BRK ->
-               let sp = (cpu.sp - 1) land 0xFF in
-               let address = 0x0100 + sp in
-               let sr = cpu.sr lor 0b0000_0100 in
-               Some { cpu with address; data = cpu.sr; sr; sp; rw = cpu.reset; cycle = 5 }
-             | RTS ->
-               let pcl = cpu.data in
-               let sp = (cpu.sp + 1) land 0xFF in
-               Some { cpu with pcl; address = sp + 0x0100; sp; rw = true; cycle = 5 }
-             | RTI ->
-               let sr = cpu.data land 0b1110_1111 in
-               let sp = (cpu.sp + 1) land 0xFF in
-               Some { cpu with sr; address = sp + 0x0100; sp; rw = true; cycle = 5 }
-             | _ -> failwith "Inst not implemented")
-          | RELATIVE ->
-            (match cpu.ir.inst with
-             | BCC | BCS | BNE | BEQ | BMI | BPL | BVS | BVC ->
-               Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
-             | _ -> failwith "Invalide RELATIVE instruction )")
-          | ZEROPAGE ->
-            let data, sr =
-              match cpu.ir.inst with
-              | ASL -> inst_asl cpu.data cpu.sr
-              | LSR -> inst_lsr cpu.data cpu.sr
-              | ROR -> inst_ror cpu.data cpu.sr
-              | ROL -> inst_rol cpu.data cpu.sr
-              | INC -> inst_inc cpu.data cpu.sr
-              | DEC -> inst_dec cpu.data cpu.sr
-              | _ -> failwith "Inst not implemented"
-            in
-            Some { cpu with data; sr; rw = false; cycle = 5 }
-          | ZEROPAGEX ->
-            (match cpu.ir.inst with
-             | LDA ->
-               let a, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | LDX ->
-               let x, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | LDY ->
-               let y, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | EOR ->
-               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | AND ->
-               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ORA ->
-               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ADC ->
-               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | SBC ->
-               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CMP ->
-               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CPX ->
-               let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CPY ->
-               let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | BIT ->
-               let data = cpu.data in
-               let _, sr = inst_bit cpu.a data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | STA ->
-               let data = cpu.a in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | STX ->
-               let data = cpu.x in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | STY ->
-               let data = cpu.y in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | ASL | LSR | ROR | ROL | INC | DEC ->
-               Some { cpu with data = cpu.data; rw = false; cycle = 5 }
-             | _ -> failwith "Not implemened")
-          | INDEXEDINDIRECT ->
-            let pcl = cpu.data in
-            let address = (cpu.address + 1) land 0xFF in
-            (match cpu.ir.inst with
-             | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
-               Some { cpu with address; pcl; rw = true; cycle = 5 }
-             | _ -> failwith "INDEXEDINDIRECT Cycle 4 Not implemnetd")
-          | INDIRECTINDEXED ->
-            let pch = cpu.data in
-            let pcl = cpu.pcl + cpu.y in
-            let address = (pch lsl 8) lor (pcl land 0xFf) in
-            (* Stdio.printf "pch: %02X pcl: %02X address: %04X\n" pch pcl address; *)
-            (match cpu.ir.inst with
-             | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
-               Some { cpu with address; pch; pcl; rw = true; cycle = 5 }
-             | _ -> failwith "INDIRECTINDEXED Cycle 4 Not implemnetd")
-          | ZEROPAGEY ->
-            (match cpu.ir.inst with
-             | LDX ->
-               let x, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | STX ->
-               let data = cpu.x in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | _ -> failwith "Not implemened")
-          | ABSOLUTE ->
-            (match cpu.ir.inst with
-             | LDA ->
-               let a, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | LDX ->
-               let x, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | LDY ->
-               let y, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | EOR ->
-               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | AND ->
-               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ORA ->
-               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ADC ->
-               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | SBC ->
-               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CMP ->
-               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CPX ->
-               let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CPY ->
-               let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | BIT ->
-               let data = cpu.data in
-               let _, sr = inst_bit cpu.a data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | STA ->
-               let data = cpu.a in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | STX ->
-               let data = cpu.x in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | STY ->
-               let data = cpu.y in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | JSR ->
-               Some
-                 { cpu with
-                   data = cpu.pc land 0xFF
-                 ; address = 0x0100 + cpu.sp
-                 ; sp = (cpu.sp - 1) land 0xFF
-                 ; rw = false
-                 ; cycle = 5
-                 }
-             | ASL | LSR | ROR | ROL | INC | DEC ->
-               Some { cpu with data = cpu.data; rw = false; cycle = 5 }
-             | _ -> failwith "Not implemened")
-          | ABSOLUTEX ->
-            if cpu.pcl land 0x0100 = 0x100
-            then (
-              (* Stdio.printf "%04X %02X %02X\n" cpu.address cpu.pch cpu.pcl; *)
-              let address = (cpu.address + 0x0100) land 0xFFFF in
-              (* Stdio.printf "%04X %02X %02X -> %04X\n" cpu.address cpu.pch cpu.pcl address; *)
-              match cpu.ir.inst with
-              | STA -> Some { cpu with address; data = cpu.a; rw = false; cycle = 5 }
+      if (not cpu.phy2) || not cpu.aec
+      then Some cpu
+      else (
+        match cpu.cycle with
+        | 1 ->
+          (match decode cpu.data with
+           | None -> None
+           | Some ir ->
+             let pc = cpu.pc + 1 in
+             (match ir.inst with
+              | BRK ->
+                Some
+                  { cpu with
+                    ir
+                  ; address = pc
+                  ; pc
+                  ; pch = (pc land 0xFF00) lsr 8
+                  ; pcl = pc land 0xFF
+                  ; sr = cpu.sr
+                  ; rw = true
+                  ; cycle = 2
+                  }
+              | _ ->
+                (* Check for interupts *)
+                let brk =
+                  match decode 0x00 with
+                  | None -> failwith "Impossible to decode BRK"
+                  | Some ir -> ir
+                in
+                if cpu.nmi || cpu.reset
+                then Some { cpu with ir = brk; address = pc; pc; rw = true; cycle = 2 }
+                else if cpu.irq && cpu.sr land 0b0000_0100 != 0b0000_0100
+                then
+                  Some
+                    { cpu with
+                      ir = brk
+                    ; address = pc - 2
+                    ; pc = pc - 2 (* ; sr = cpu.sr lor 0b0000_0100 *)
+                    ; sr = cpu.sr
+                    ; rw = true
+                    ; cycle = 2
+                    }
+                else Some { cpu with ir; address = pc; pc; rw = true; cycle = 2 }))
+        | 2 ->
+          (match cpu.ir.mode with
+           | INDIRECT ->
+             let pcl = cpu.data in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | JMP -> Some { cpu with address = pc; pcl; pc; rw = true; cycle = 3 }
+              | _ -> failwith "Invalid INDIRECT instruction")
+           | IMPLIED ->
+             (match cpu.ir.inst with
+              | NOP -> Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
+              | CLC ->
+                Some
+                  { cpu with
+                    sr = cpu.sr land lnot 0b0000_0001
+                  ; address = cpu.pc
+                  ; rw = true
+                  ; cycle = 1
+                  }
+              | SEC ->
+                Some
+                  { cpu with
+                    sr = cpu.sr lor 0b0000_0001
+                  ; address = cpu.pc
+                  ; rw = true
+                  ; cycle = 1
+                  }
+              | CLD ->
+                Some
+                  { cpu with
+                    sr = cpu.sr land lnot 0b0000_1000
+                  ; address = cpu.pc
+                  ; rw = true
+                  ; cycle = 1
+                  }
+              | SED ->
+                Some
+                  { cpu with
+                    sr = cpu.sr lor 0b0000_1000
+                  ; address = cpu.pc
+                  ; rw = true
+                  ; cycle = 1
+                  }
+              | CLI ->
+                Some
+                  { cpu with
+                    sr = cpu.sr land lnot 0b0000_0100
+                  ; address = cpu.pc
+                  ; rw = true
+                  ; cycle = 1
+                  }
+              | SEI ->
+                Some
+                  { cpu with
+                    sr = cpu.sr lor 0b0000_0100
+                  ; address = cpu.pc
+                  ; rw = true
+                  ; cycle = 1
+                  }
+              | CLV ->
+                Some
+                  { cpu with
+                    sr = cpu.sr land lnot 0b0100_0000
+                  ; address = cpu.pc
+                  ; rw = true
+                  ; cycle = 1
+                  }
+              | INX ->
+                let x, sr = inst_inc cpu.x cpu.sr in
+                Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | INY ->
+                let y, sr = inst_inc cpu.y cpu.sr in
+                Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | DEX ->
+                let x, sr = inst_dec cpu.x cpu.sr in
+                Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | DEY ->
+                let y, sr = inst_dec cpu.y cpu.sr in
+                Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | TAX ->
+                let x, sr = inst_pass cpu.a cpu.sr in
+                Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | TXA ->
+                let a, sr = inst_pass cpu.x cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | TAY ->
+                let y, sr = inst_pass cpu.a cpu.sr in
+                Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | TYA ->
+                let a, sr = inst_pass cpu.y cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | TXS ->
+                Some { cpu with sp = cpu.x; address = cpu.pc; rw = true; cycle = 1 }
+              | TSX ->
+                let x, sr = inst_pass cpu.sp cpu.sr in
+                Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | PHA ->
+                let sp = (cpu.sp - 1) land 0xFF in
+                Some
+                  { cpu with
+                    address = 0x100 + cpu.sp
+                  ; data = cpu.a
+                  ; sp
+                  ; rw = false
+                  ; cycle = 3
+                  }
+              | PLA ->
+                let sp = (cpu.sp + 1) land 0xFF in
+                (* Some { cpu with address = 0x100 + cpu.sp; sp; rw = true; cycle = 3 } *)
+                Some { cpu with address = 0x100 + sp; sp; rw = true; cycle = 3 }
+              | RTS -> Some { cpu with address = 0x100 + cpu.sp; rw = true; cycle = 3 }
+              | RTI -> Some { cpu with address = 0x100 + cpu.sp; rw = true; cycle = 3 }
+              | BRK ->
+                let pc = cpu.pc + 1 in
+                let pch = (pc land 0xFF00) lsr 8 in
+                let pcl = pc land 0xFF in
+                let address = 0x0100 + cpu.sp in
+                Some { cpu with address; pc; data = pch; pcl; pch; rw = false; cycle = 3 }
+              | PLP ->
+                let sp = (cpu.sp + 1) land 0xFF in
+                Some { cpu with address = 0x100 + sp; sp; rw = true; cycle = 3 }
+              | PHP ->
+                let sp = (cpu.sp - 1) land 0xFF in
+                Some
+                  { cpu with
+                    address = 0x100 + cpu.sp
+                  ; data = cpu.sr lor 0b0011_0000
+                  ; sp
+                  ; rw = false
+                  ; cycle = 3
+                  }
+              | _ -> failwith "Not Implemented")
+           | ACCUMULATOR ->
+             let a, sr =
+               match cpu.ir.inst with
+               | ASL -> inst_asl cpu.a cpu.sr
+               | LSR -> inst_lsr cpu.a cpu.sr
+               | ROR -> inst_ror cpu.a cpu.sr
+               | ROL -> inst_rol cpu.a cpu.sr
+               | _ -> failwith "Invalid Accumulator opcode"
+             in
+             Some { cpu with a; sr; rw = true; cycle = 1 }
+           | ZEROPAGE ->
+             let operand = cpu.data in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | STA ->
+                Some
+                  { cpu with address = operand; data = cpu.a; pc; rw = false; cycle = 3 }
+              | STX ->
+                Some
+                  { cpu with address = operand; data = cpu.x; pc; rw = false; cycle = 3 }
+              | STY ->
+                Some
+                  { cpu with address = operand; data = cpu.y; pc; rw = false; cycle = 3 }
+              | LDA
+              | LDX
+              | LDY
+              | AND
+              | ORA
+              | EOR
+              | ADC
+              | SBC
+              | ASL
+              | LSR
+              | ROR
+              | INC
+              | ROL
+              | DEC
+              | CMP
+              | CPX
+              | CPY
+              | BIT -> Some { cpu with address = operand; pc; rw = true; cycle = 3 }
+              | _ -> failwith "ZEROPAGE Cycle 2 Not implemnetd")
+           | ZEROPAGEX ->
+             let operand = cpu.data in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | STA
+              | STY
               | LDA
               | LDY
               | AND
@@ -1357,10 +796,749 @@ module Cpu = struct
               | INC
               | ROL
               | DEC
-              | CMP -> Some { cpu with address; rw = true; cycle = 5 }
-              | _ -> failwith "ABSOLUTEX Cycle 4 Not implemnetd")
-            else (
-              match cpu.ir.inst with
+              | CMP
+              | CPX
+              | CPY
+              | BIT -> Some { cpu with address = operand; pc; rw = true; cycle = 3 }
+              | _ -> failwith "ZEROPAGEX Cycle 2 Not implemnetd")
+           | RELATIVE ->
+             let offset =
+               if cpu.data land 0b1000_0000 = 0b1000_0000
+               then cpu.data - 256
+               else cpu.data
+             in
+             let pcl = (cpu.pc land 0xFF) + offset in
+             let branch_taken =
+               match cpu.ir.inst with
+               | BCC -> not (cpu.sr land 0b0000_0001 = 0b0000_0001)
+               | BCS -> cpu.sr land 0b0000_0001 = 0b0000_0001
+               | BNE -> not (cpu.sr land 0b0000_0010 = 0b0000_0010)
+               | BEQ -> cpu.sr land 0b0000_0010 = 0b0000_0010
+               | BPL -> not (cpu.sr land 0b1000_0000 = 0b1000_0000)
+               | BMI -> cpu.sr land 0b1000_0000 = 0b1000_0000
+               | BVC -> not (cpu.sr land 0b0100_0000 = 0b0100_0000)
+               | BVS -> cpu.sr land 0b0100_0000 = 0b0100_0000
+               | _ -> failwith "RELATIVE Cycle 2 Not implemnetd"
+             in
+             if branch_taken
+             then (
+               let address = cpu.pc land 0xFF00 lor (pcl land 0xFF) in
+               Some { cpu with pcl; address; pc = address; rw = true; cycle = 3 })
+             else (
+               let pc = cpu.pc + 1 in
+               Some { cpu with address = pc; pc; rw = true; cycle = 1 })
+           | INDEXEDINDIRECT ->
+             let operand = cpu.data in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
+                Some { cpu with address = operand; pc; rw = true; cycle = 3 }
+              | _ -> failwith "INDEXEDINDIRECT Cycle 2 Not implemnetd")
+           | INDIRECTINDEXED ->
+             let operand = cpu.data in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
+                Some { cpu with address = operand; pc; rw = true; cycle = 3 }
+              | _ -> failwith "INDIRECTINDEXED Cycle 2 Not implemnetd")
+           | ABSOLUTEX ->
+             let pcl = cpu.data in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | STA
+              | LDA
+              | LDY
+              | AND
+              | ORA
+              | EOR
+              | ADC
+              | SBC
+              | ASL
+              | LSR
+              | ROR
+              | INC
+              | ROL
+              | DEC
+              | CMP -> Some { cpu with address = pc; pcl; pc; rw = true; cycle = 3 }
+              | _ -> failwith "ABSOLUTEY Cycle 2 Not implemnetd")
+           | ABSOLUTEY ->
+             let pcl = cpu.data in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | STA | LDA | LDX | AND | ORA | EOR | ADC | SBC | ASL | LSR | CMP ->
+                Some { cpu with address = pc; pcl; pc; rw = true; cycle = 3 }
+              | _ -> failwith "ABSOLUTEY Cycle 2 Not implemnetd")
+           | ZEROPAGEY ->
+             let operand = cpu.data in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | STX | LDX -> Some { cpu with address = operand; pc; rw = true; cycle = 3 }
+              | _ -> failwith "ZEROPAGEY Cycle 2 Not implemnetd")
+           | ABSOLUTE ->
+             let pcl = cpu.data in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | STA
+              | STX
+              | STY
+              | LDA
+              | LDX
+              | LDY
+              | AND
+              | ORA
+              | EOR
+              | ADC
+              | SBC
+              | ASL
+              | LSR
+              | ROR
+              | INC
+              | ROL
+              | DEC
+              | CMP
+              | CPX
+              | CPY
+              | JMP
+              | JSR
+              | BIT -> Some { cpu with address = pc; pcl; pc; rw = true; cycle = 3 }
+              | _ -> failwith "ABSOLUTE Cycle 2 Not implemnetd")
+           | IMMEDIATE ->
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | LDA ->
+                let a, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+              | ADC ->
+                let a, sr = inst_adc cpu.a cpu.data cpu.sr in
+                Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+              | SBC ->
+                let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
+                Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+              | CMP ->
+                let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
+                Some { cpu with sr; address = pc; pc; rw = true; cycle = 1 }
+              | CPX ->
+                let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
+                Some { cpu with sr; address = pc; pc; rw = true; cycle = 1 }
+              | CPY ->
+                let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
+                Some { cpu with sr; address = pc; pc; rw = true; cycle = 1 }
+              | AND ->
+                let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+              | EOR ->
+                let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+              | ORA ->
+                let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = pc; pc; rw = true; cycle = 1 }
+              | LDX ->
+                let x, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with x; sr; address = pc; pc; rw = true; cycle = 1 }
+              | LDY ->
+                let y, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with y; sr; address = pc; pc; rw = true; cycle = 1 }
+              | _ -> failwith "IMMEDIATE Not implemented")
+             (* in *)
+             (* Some { cpu with a; x; y; sr; rw = true; address = pc; pc; cycle = 1 } *)
+           | _ -> failwith "Not implemented")
+        | 3 ->
+          (match cpu.ir.mode with
+           | INDIRECT ->
+             let pch = cpu.data in
+             let pc = cpu.pc + 1 in
+             let address = (pch lsl 8) lor cpu.pcl in
+             (match cpu.ir.inst with
+              | JMP -> Some { cpu with address; pch; pc; rw = true; cycle = 4 }
+              | _ -> failwith "Invalid INDIRECT instruction")
+           | IMPLIED ->
+             (match cpu.ir.inst with
+              | PLA | PLP -> Some { cpu with rw = true; cycle = 4 }
+              | PHA | PHP -> Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
+              | BRK ->
+                let sp = (cpu.sp - 1) land 0xFF in
+                let address = 0x0100 + sp in
+                let sr =
+                  if cpu.nmi || cpu.irq || cpu.reset
+                  then cpu.sr
+                  else cpu.sr lor 0b0011_0000
+                in
+                let rw = cpu.reset in
+                Some { cpu with address; sp; data = cpu.pcl; sr; rw; cycle = 4 }
+              | RTS | RTI ->
+                let sp = (cpu.sp + 1) land 0xFF in
+                Some { cpu with address = sp + 0x0100; sp; rw = true; cycle = 4 }
+              | _ -> failwith "Implied cycle 3 not implemented")
+           | RELATIVE ->
+             (match cpu.ir.inst with
+              | BCC | BCS | BNE | BEQ | BMI | BPL | BVS | BVC ->
+                (* Stdio.printf "Branch : pc=%04X pcl=%04X pcl= %04X\n" cpu.pc cpu.pcl cpu.pch; *)
+                if cpu.pcl > 255
+                then (
+                  let pc = (cpu.pc + 0x100 + 1) land 0xFFFF in
+                  Some { cpu with address = pc; pc; rw = true; cycle = 4 })
+                else if cpu.pcl < 0
+                then (
+                  let pc = (cpu.pc - 0x100 + 1) land 0xFFFF in
+                  Some { cpu with address = pc; pc; rw = true; cycle = 4 })
+                else (
+                  let pc = cpu.pc + 1 in
+                  Some { cpu with address = pc; pc; rw = true; cycle = 1 })
+              | _ -> failwith "Invalide RELATIVE instruction )")
+           | ZEROPAGE ->
+             (match cpu.ir.inst with
+              | LDA ->
+                let a, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | LDX ->
+                let x, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | LDY ->
+                let y, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | EOR ->
+                let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | AND ->
+                let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | ORA ->
+                let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | ADC ->
+                let a, sr = inst_adc cpu.a cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | SBC ->
+                let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | CMP ->
+                let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | CPX ->
+                let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | CPY ->
+                let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | BIT ->
+                let _, sr = inst_bit cpu.a cpu.data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | STA ->
+                let data = cpu.a in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+              | STX ->
+                let data = cpu.x in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+              | STY ->
+                let data = cpu.y in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+              | ASL | LSR | ROR | ROL | INC | DEC ->
+                Some { cpu with data = cpu.data; rw = false; cycle = 4 }
+              | _ -> failwith "Not implemened")
+           | ZEROPAGEX ->
+             let pc = cpu.pc in
+             let address = (cpu.address + cpu.x) land 0xFF in
+             (match cpu.ir.inst with
+              | STA -> Some { cpu with address; data = cpu.a; pc; rw = false; cycle = 4 }
+              | STY -> Some { cpu with address; data = cpu.y; pc; rw = false; cycle = 4 }
+              | LDA
+              | LDY
+              | AND
+              | ORA
+              | EOR
+              | ADC
+              | SBC
+              | ASL
+              | LSR
+              | ROR
+              | INC
+              | ROL
+              | DEC
+              | CMP
+              | CPX
+              | CPY
+              | BIT -> Some { cpu with address; pc; rw = true; cycle = 4 }
+              | _ -> failwith "ZEROPAGEX Cycle 3 Not implemnetd")
+           | INDEXEDINDIRECT ->
+             let pc = cpu.pc in
+             let address = (cpu.address + cpu.x) land 0xFF in
+             (match cpu.ir.inst with
+              | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
+                Some { cpu with address; pc; rw = true; cycle = 4 }
+              | _ -> failwith "INDEXEDINDIRECT Cycle 3 Not implemnetd")
+           | INDIRECTINDEXED ->
+             let pcl = cpu.data in
+             let pc = cpu.pc in
+             let address = (cpu.address + 1) land 0xFF in
+             (match cpu.ir.inst with
+              | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
+                Some { cpu with address; pc; pcl; rw = true; cycle = 4 }
+              | _ -> failwith "INDIRECTINDEXED Cycle 3 Not implemnetd")
+           | ZEROPAGEY ->
+             let pc = cpu.pc in
+             let address = (cpu.address + cpu.y) land 0xFF in
+             (match cpu.ir.inst with
+              | STX -> Some { cpu with address; data = cpu.x; pc; rw = false; cycle = 4 }
+              | LDX -> Some { cpu with address; pc; rw = true; cycle = 4 }
+              | _ -> failwith "ZEROPAGEX Cycle 3 Not implemnetd")
+           | ABSOLUTE ->
+             let pch = cpu.data in
+             let address = (pch lsl 8) lor cpu.pcl in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | STA -> Some { cpu with address; data = cpu.a; pc; rw = false; cycle = 4 }
+              | STX -> Some { cpu with address; data = cpu.x; pc; rw = false; cycle = 4 }
+              | STY -> Some { cpu with address; data = cpu.y; pc; rw = false; cycle = 4 }
+              | JMP -> Some { cpu with address; pc = address; rw = true; cycle = 1 }
+              | JSR ->
+                Some
+                  { cpu with
+                    address = 0x0100 + cpu.sp
+                  ; pch
+                  ; data = (cpu.pc land 0xFF00) lsr 8
+                  ; sp = (cpu.sp - 1) land 0xFF
+                  ; rw = false
+                  ; cycle = 4
+                  }
+              | LDA
+              | LDX
+              | LDY
+              | AND
+              | ORA
+              | EOR
+              | ADC
+              | SBC
+              | ASL
+              | LSR
+              | ROR
+              | INC
+              | ROL
+              | DEC
+              | CMP
+              | CPX
+              | CPY
+              | BIT -> Some { cpu with address; pc; rw = true; cycle = 4 }
+              | _ -> failwith "ABSOLUTE Cycle 3 Not implemnetd")
+           | ABSOLUTEX ->
+             let pch = cpu.data in
+             let pcl = cpu.pcl + cpu.x in
+             let address = (pch lsl 8) lor (pcl land 0xFF) in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | STA
+              | LDA
+              | LDY
+              | AND
+              | ORA
+              | EOR
+              | ADC
+              | SBC
+              | ASL
+              | LSR
+              | ROR
+              | INC
+              | ROL
+              | DEC
+              | CMP -> Some { cpu with address; pch; pcl; pc; rw = true; cycle = 4 }
+              | _ -> failwith "ABSOLUTEX Cycle 3 Not implemnetd")
+           | ABSOLUTEY ->
+             let pch = cpu.data in
+             let pcl = cpu.pcl + cpu.y in
+             let address = (pch lsl 8) lor (pcl land 0xFF) in
+             let pc = cpu.pc + 1 in
+             (match cpu.ir.inst with
+              | STA | LDA | LDX | AND | ORA | EOR | ADC | SBC | CMP ->
+                Some { cpu with address; pch; pcl; pc; rw = true; cycle = 4 }
+              | _ -> failwith "ABSOLUTEX Cycle 3 Not implemnetd")
+           | _ -> failwith "Addressing Not implemented")
+        | 4 ->
+          (match cpu.ir.mode with
+           | INDIRECT ->
+             let pcl = cpu.data in
+             let address =
+               cpu.address land 0xFF00 lor (((cpu.address land 0xFF) + 1) land 0xFF)
+             in
+             (match cpu.ir.inst with
+              | JMP -> Some { cpu with address; pcl; rw = true; cycle = 5 }
+              | _ -> failwith "Invalid INDIRECT instruction")
+           | IMPLIED ->
+             (match cpu.ir.inst with
+              | PLA ->
+                let a, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | PLP ->
+                Some
+                  { cpu with
+                    (* sr = cpu.data land 0b1100_1111 *)
+                    sr = cpu.data lor 0b0011_0000 land 0b1110_1111
+                  ; address = cpu.pc
+                  ; rw = true
+                  ; cycle = 1
+                  }
+              | BRK ->
+                let sp = (cpu.sp - 1) land 0xFF in
+                let address = 0x0100 + sp in
+                let sr = cpu.sr lor 0b0000_0100 in
+                Some
+                  { cpu with address; data = cpu.sr; sr; sp; rw = cpu.reset; cycle = 5 }
+              | RTS ->
+                let pcl = cpu.data in
+                let sp = (cpu.sp + 1) land 0xFF in
+                Some { cpu with pcl; address = sp + 0x0100; sp; rw = true; cycle = 5 }
+              | RTI ->
+                let sr = cpu.data land 0b1110_1111 in
+                let sp = (cpu.sp + 1) land 0xFF in
+                Some { cpu with sr; address = sp + 0x0100; sp; rw = true; cycle = 5 }
+              | _ -> failwith "Inst not implemented")
+           | RELATIVE ->
+             (match cpu.ir.inst with
+              | BCC | BCS | BNE | BEQ | BMI | BPL | BVS | BVC ->
+                Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
+              | _ -> failwith "Invalide RELATIVE instruction )")
+           | ZEROPAGE ->
+             let data, sr =
+               match cpu.ir.inst with
+               | ASL -> inst_asl cpu.data cpu.sr
+               | LSR -> inst_lsr cpu.data cpu.sr
+               | ROR -> inst_ror cpu.data cpu.sr
+               | ROL -> inst_rol cpu.data cpu.sr
+               | INC -> inst_inc cpu.data cpu.sr
+               | DEC -> inst_dec cpu.data cpu.sr
+               | _ -> failwith "Inst not implemented"
+             in
+             Some { cpu with data; sr; rw = false; cycle = 5 }
+           | ZEROPAGEX ->
+             (match cpu.ir.inst with
+              | LDA ->
+                let a, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | LDX ->
+                let x, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | LDY ->
+                let y, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | EOR ->
+                let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | AND ->
+                let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | ORA ->
+                let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | ADC ->
+                let a, sr = inst_adc cpu.a cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | SBC ->
+                let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | CMP ->
+                let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | CPX ->
+                let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | CPY ->
+                let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | BIT ->
+                let data = cpu.data in
+                let _, sr = inst_bit cpu.a data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | STA ->
+                let data = cpu.a in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+              | STX ->
+                let data = cpu.x in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+              | STY ->
+                let data = cpu.y in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+              | ASL | LSR | ROR | ROL | INC | DEC ->
+                Some { cpu with data = cpu.data; rw = false; cycle = 5 }
+              | _ -> failwith "Not implemened")
+           | INDEXEDINDIRECT ->
+             let pcl = cpu.data in
+             let address = (cpu.address + 1) land 0xFF in
+             (match cpu.ir.inst with
+              | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
+                Some { cpu with address; pcl; rw = true; cycle = 5 }
+              | _ -> failwith "INDEXEDINDIRECT Cycle 4 Not implemnetd")
+           | INDIRECTINDEXED ->
+             let pch = cpu.data in
+             let pcl = cpu.pcl + cpu.y in
+             let address = (pch lsl 8) lor (pcl land 0xFf) in
+             (* Stdio.printf "pch: %02X pcl: %02X address: %04X\n" pch pcl address; *)
+             (match cpu.ir.inst with
+              | STA | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
+                Some { cpu with address; pch; pcl; rw = true; cycle = 5 }
+              | _ -> failwith "INDIRECTINDEXED Cycle 4 Not implemnetd")
+           | ZEROPAGEY ->
+             (match cpu.ir.inst with
+              | LDX ->
+                let x, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | STX ->
+                let data = cpu.x in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+              | _ -> failwith "Not implemened")
+           | ABSOLUTE ->
+             (match cpu.ir.inst with
+              | LDA ->
+                let a, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | LDX ->
+                let x, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | LDY ->
+                let y, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | EOR ->
+                let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | AND ->
+                let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | ORA ->
+                let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | ADC ->
+                let a, sr = inst_adc cpu.a cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | SBC ->
+                let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | CMP ->
+                let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | CPX ->
+                let _, sr = inst_cmp cpu.x cpu.data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | CPY ->
+                let _, sr = inst_cmp cpu.y cpu.data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | BIT ->
+                let data = cpu.data in
+                let _, sr = inst_bit cpu.a data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | STA ->
+                let data = cpu.a in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+              | STX ->
+                let data = cpu.x in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+              | STY ->
+                let data = cpu.y in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+              | JSR ->
+                Some
+                  { cpu with
+                    data = cpu.pc land 0xFF
+                  ; address = 0x0100 + cpu.sp
+                  ; sp = (cpu.sp - 1) land 0xFF
+                  ; rw = false
+                  ; cycle = 5
+                  }
+              | ASL | LSR | ROR | ROL | INC | DEC ->
+                Some { cpu with data = cpu.data; rw = false; cycle = 5 }
+              | _ -> failwith "Not implemened")
+           | ABSOLUTEX ->
+             if cpu.pcl land 0x0100 = 0x100
+             then (
+               (* Stdio.printf "%04X %02X %02X\n" cpu.address cpu.pch cpu.pcl; *)
+               let address = (cpu.address + 0x0100) land 0xFFFF in
+               (* Stdio.printf "%04X %02X %02X -> %04X\n" cpu.address cpu.pch cpu.pcl address; *)
+               match cpu.ir.inst with
+               | STA -> Some { cpu with address; data = cpu.a; rw = false; cycle = 5 }
+               | LDA
+               | LDY
+               | AND
+               | ORA
+               | EOR
+               | ADC
+               | SBC
+               | ASL
+               | LSR
+               | ROR
+               | INC
+               | ROL
+               | DEC
+               | CMP -> Some { cpu with address; rw = true; cycle = 5 }
+               | _ -> failwith "ABSOLUTEX Cycle 4 Not implemnetd")
+             else (
+               match cpu.ir.inst with
+               | LDA ->
+                 let a, sr = inst_pass cpu.data cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | LDY ->
+                 let y, sr = inst_pass cpu.data cpu.sr in
+                 Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | EOR ->
+                 let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | AND ->
+                 let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | ORA ->
+                 let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | ADC ->
+                 let a, sr = inst_adc cpu.a cpu.data cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | SBC ->
+                 let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | CMP ->
+                 let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
+                 Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+               | STA -> Some { cpu with data = cpu.a; rw = false; cycle = 5 }
+               | ASL | LSR | ROR | ROL | INC | DEC ->
+                 Some { cpu with data = cpu.data; rw = false; cycle = 5 }
+               | _ -> failwith "Not implemened")
+           | ABSOLUTEY ->
+             if cpu.pcl land 0x0100 = 0x100
+             then (
+               (* Stdio.printf "%04X %02X %02X\n" cpu.address cpu.pch cpu.pcl; *)
+               let address = (cpu.address + 0x0100) land 0xFFFF in
+               (* Stdio.printf "%04X %02X %02X -> %04X\n" cpu.address cpu.pch cpu.pcl address; *)
+               match cpu.ir.inst with
+               | STA -> Some { cpu with address; data = cpu.a; rw = false; cycle = 5 }
+               | LDA | LDX | AND | ORA | EOR | ADC | SBC | CMP ->
+                 Some { cpu with address; rw = true; cycle = 5 }
+               | _ -> failwith "ABSOLUTEY Cycle 4 Not implemnetd")
+             else (
+               match cpu.ir.inst with
+               | LDA ->
+                 let a, sr = inst_pass cpu.data cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | LDX ->
+                 let x, sr = inst_pass cpu.data cpu.sr in
+                 Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | EOR ->
+                 let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | AND ->
+                 let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | ORA ->
+                 let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | ADC ->
+                 let a, sr = inst_adc cpu.a cpu.data cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | SBC ->
+                 let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | CMP ->
+                 let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
+                 Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+               | STA -> Some { cpu with data = cpu.a; rw = false; cycle = 5 }
+               | _ -> failwith "Not implemened")
+           | _ -> failwith "Addressing not implemented")
+        | 5 ->
+          (match cpu.ir.mode with
+           | INDIRECT ->
+             let pch = cpu.data in
+             let address = (pch lsl 8) lor cpu.pcl in
+             (match cpu.ir.inst with
+              | JMP -> Some { cpu with address; pc = address; rw = true; cycle = 1 }
+              | _ -> failwith "Invalid INDIRECT instruction")
+           | IMPLIED ->
+             (match cpu.ir.inst with
+              | BRK ->
+                let sp = (cpu.sp - 1) land 0xFF in
+                let sr = if cpu.nmi then cpu.sr else cpu.sr lor 0b0000_0100 in
+                let address =
+                  if cpu.reset then 0xFFFC else if cpu.nmi then 0xFFFA else 0xFFFE
+                in
+                Some { cpu with address; sp; sr; rw = true; cycle = 6 }
+              | RTS ->
+                let pch = cpu.data in
+                let pc = (pch lsl 8) lor cpu.pcl in
+                Some { cpu with pc; pch; rw = true; cycle = 6 }
+              | RTI ->
+                let pcl = cpu.data in
+                let sp = (cpu.sp + 1) land 0xFF in
+                Some { cpu with pcl; address = sp + 0x0100; sp; rw = true; cycle = 6 }
+              | _ -> failwith "Inst not implemented")
+           | ZEROPAGE ->
+             (match cpu.ir.inst with
+              | ASL | LSR | ROR | ROL | INC | DEC ->
+                Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
+              | _ -> failwith "Inst not implemented")
+           | ZEROPAGEX ->
+             let data, sr =
+               match cpu.ir.inst with
+               | ASL -> inst_asl cpu.data cpu.sr
+               | LSR -> inst_lsr cpu.data cpu.sr
+               | ROR -> inst_ror cpu.data cpu.sr
+               | ROL -> inst_rol cpu.data cpu.sr
+               | INC -> inst_inc cpu.data cpu.sr
+               | DEC -> inst_dec cpu.data cpu.sr
+               | _ -> failwith "Inst not implemented"
+             in
+             Some { cpu with data; sr; rw = false; cycle = 6 }
+           | INDEXEDINDIRECT ->
+             let pch = cpu.data in
+             let address = (pch lsl 8) lor cpu.pcl in
+             (* Stdio.printf "pch : %02X, pcl: %02X, %04X\n" pch cpu.pcl address; *)
+             (match cpu.ir.inst with
+              | STA -> Some { cpu with address; data = cpu.a; rw = false; cycle = 6 }
+              | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
+                Some { cpu with address; rw = true; cycle = 6 }
+              | _ -> failwith "INDEXEDINDIRECT Cycle 5 Not implemnetd")
+           | INDIRECTINDEXED ->
+             if cpu.pcl land 0x100 = 0x100
+             then (
+               (* Stdio.printf "%04X %02X %02X\n" cpu.address cpu.pch cpu.pcl; *)
+               let address = (cpu.address + 0x100) land 0xFFFF in
+               (* Stdio.printf "%04X %02X %02X -> %04X\n" cpu.address cpu.pch cpu.pcl address; *)
+               match cpu.ir.inst with
+               | STA -> Some { cpu with address; data = cpu.a; rw = false; cycle = 6 }
+               | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
+                 Some { cpu with address; rw = true; cycle = 6 }
+               | _ -> failwith "INDIRECTINDEXED Cycle 5 Not implemnetd")
+             else (
+               match cpu.ir.inst with
+               | LDA ->
+                 let a, sr = inst_pass cpu.data cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | EOR ->
+                 let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | AND ->
+                 let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | ORA ->
+                 let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | ADC ->
+                 let a, sr = inst_adc cpu.a cpu.data cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | SBC ->
+                 let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
+                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+               | CMP ->
+                 let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
+                 Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+               | STA -> Some { cpu with data = cpu.a; rw = false; cycle = 6 }
+               | _ -> failwith "Not implemened")
+           | ABSOLUTE ->
+             let data, sr =
+               match cpu.ir.inst with
+               | ASL -> inst_asl cpu.data cpu.sr
+               | LSR -> inst_lsr cpu.data cpu.sr
+               | ROR -> inst_ror cpu.data cpu.sr
+               | ROL -> inst_rol cpu.data cpu.sr
+               | INC -> inst_inc cpu.data cpu.sr
+               | DEC -> inst_dec cpu.data cpu.sr
+               | JSR -> cpu.data, cpu.sr
+               | _ -> failwith "Inst not implemented"
+             in
+             Some { cpu with data; sr; rw = false; cycle = 6 }
+           | ABSOLUTEX ->
+             (match cpu.ir.inst with
               | LDA ->
                 let a, sr = inst_pass cpu.data cpu.sr in
                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
@@ -1385,23 +1563,74 @@ module Cpu = struct
               | CMP ->
                 let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                 Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-              | STA -> Some { cpu with data = cpu.a; rw = false; cycle = 5 }
+              | STA ->
+                let data = cpu.a in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
               | ASL | LSR | ROR | ROL | INC | DEC ->
-                Some { cpu with data = cpu.data; rw = false; cycle = 5 }
+                Some { cpu with data = cpu.data; rw = false; cycle = 6 }
               | _ -> failwith "Not implemened")
-          | ABSOLUTEY ->
-            if cpu.pcl land 0x0100 = 0x100
-            then (
-              (* Stdio.printf "%04X %02X %02X\n" cpu.address cpu.pch cpu.pcl; *)
-              let address = (cpu.address + 0x0100) land 0xFFFF in
-              (* Stdio.printf "%04X %02X %02X -> %04X\n" cpu.address cpu.pch cpu.pcl address; *)
-              match cpu.ir.inst with
-              | STA -> Some { cpu with address; data = cpu.a; rw = false; cycle = 5 }
-              | LDA | LDX | AND | ORA | EOR | ADC | SBC | CMP ->
-                Some { cpu with address; rw = true; cycle = 5 }
-              | _ -> failwith "ABSOLUTEY Cycle 4 Not implemnetd")
-            else (
-              match cpu.ir.inst with
+           | ABSOLUTEY ->
+             (match cpu.ir.inst with
+              | LDA ->
+                let a, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | LDX ->
+                let x, sr = inst_pass cpu.data cpu.sr in
+                Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | STA ->
+                let data = cpu.a in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
+              | EOR ->
+                let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | AND ->
+                let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | ORA ->
+                let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | ADC ->
+                let a, sr = inst_adc cpu.a cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | SBC ->
+                let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
+                Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
+              | CMP ->
+                let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
+                Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
+              | _ -> failwith "Not implemened")
+           | _ -> failwith "Addressing not implemented")
+        | 6 ->
+          (match cpu.ir.mode with
+           | IMPLIED ->
+             (match cpu.ir.inst with
+              | BRK ->
+                let address =
+                  if cpu.reset then 0xFFFD else if cpu.nmi then 0xFFFB else 0xFFFF
+                in
+                Some
+                  { cpu with
+                    address
+                  ; reset = false
+                  ; pcl = cpu.data
+                  ; rw = true
+                  ; cycle = 7
+                  }
+              | RTS ->
+                let pc = cpu.pc + 1 in
+                Some { cpu with pc; address = pc; rw = true; cycle = 1 }
+              | RTI ->
+                let pch = cpu.data in
+                let pc = (pch lsl 8) lor cpu.pcl in
+                Some { cpu with address = pc; pc; rw = true; cycle = 1 }
+              | _ -> failwith "Inst not implemented")
+           | ZEROPAGEX ->
+             (match cpu.ir.inst with
+              | ASL | LSR | ROR | ROL | INC | DEC ->
+                Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
+              | _ -> failwith "Inst not implemented")
+           | INDEXEDINDIRECT ->
+             (match cpu.ir.inst with
               | LDA ->
                 let a, sr = inst_pass cpu.data cpu.sr in
                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
@@ -1426,74 +1655,12 @@ module Cpu = struct
               | CMP ->
                 let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                 Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-              | STA -> Some { cpu with data = cpu.a; rw = false; cycle = 5 }
+              | STA ->
+                let data = cpu.a in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
               | _ -> failwith "Not implemened")
-          | _ -> failwith "Addressing not implemented")
-       | 5 ->
-         (match cpu.ir.mode with
-          | INDIRECT ->
-            let pch = cpu.data in
-            let address = (pch lsl 8) lor cpu.pcl in
-            (match cpu.ir.inst with
-             | JMP -> Some { cpu with address; pc = address; rw = true; cycle = 1 }
-             | _ -> failwith "Invalid INDIRECT instruction")
-          | IMPLIED ->
-            (match cpu.ir.inst with
-             | BRK ->
-               let sp = (cpu.sp - 1) land 0xFF in
-               let sr = if cpu.nmi then cpu.sr else cpu.sr lor 0b0000_0100 in
-               let address =
-                 if cpu.reset then 0xFFFC else if cpu.nmi then 0xFFFA else 0xFFFE
-               in
-               Some { cpu with address; sp; sr; rw = true; cycle = 6 }
-             | RTS ->
-               let pch = cpu.data in
-               let pc = (pch lsl 8) lor cpu.pcl in
-               Some { cpu with pc; pch; rw = true; cycle = 6 }
-             | RTI ->
-               let pcl = cpu.data in
-               let sp = (cpu.sp + 1) land 0xFF in
-               Some { cpu with pcl; address = sp + 0x0100; sp; rw = true; cycle = 6 }
-             | _ -> failwith "Inst not implemented")
-          | ZEROPAGE ->
-            (match cpu.ir.inst with
-             | ASL | LSR | ROR | ROL | INC | DEC ->
-               Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
-             | _ -> failwith "Inst not implemented")
-          | ZEROPAGEX ->
-            let data, sr =
-              match cpu.ir.inst with
-              | ASL -> inst_asl cpu.data cpu.sr
-              | LSR -> inst_lsr cpu.data cpu.sr
-              | ROR -> inst_ror cpu.data cpu.sr
-              | ROL -> inst_rol cpu.data cpu.sr
-              | INC -> inst_inc cpu.data cpu.sr
-              | DEC -> inst_dec cpu.data cpu.sr
-              | _ -> failwith "Inst not implemented"
-            in
-            Some { cpu with data; sr; rw = false; cycle = 6 }
-          | INDEXEDINDIRECT ->
-            let pch = cpu.data in
-            let address = (pch lsl 8) lor cpu.pcl in
-            (* Stdio.printf "pch : %02X, pcl: %02X, %04X\n" pch cpu.pcl address; *)
-            (match cpu.ir.inst with
-             | STA -> Some { cpu with address; data = cpu.a; rw = false; cycle = 6 }
-             | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
-               Some { cpu with address; rw = true; cycle = 6 }
-             | _ -> failwith "INDEXEDINDIRECT Cycle 5 Not implemnetd")
-          | INDIRECTINDEXED ->
-            if cpu.pcl land 0x100 = 0x100
-            then (
-              (* Stdio.printf "%04X %02X %02X\n" cpu.address cpu.pch cpu.pcl; *)
-              let address = (cpu.address + 0x100) land 0xFFFF in
-              (* Stdio.printf "%04X %02X %02X -> %04X\n" cpu.address cpu.pch cpu.pcl address; *)
-              match cpu.ir.inst with
-              | STA -> Some { cpu with address; data = cpu.a; rw = false; cycle = 6 }
-              | LDA | AND | ORA | EOR | ADC | SBC | CMP ->
-                Some { cpu with address; rw = true; cycle = 6 }
-              | _ -> failwith "INDIRECTINDEXED Cycle 5 Not implemnetd")
-            else (
-              match cpu.ir.inst with
+           | INDIRECTINDEXED ->
+             (match cpu.ir.inst with
               | LDA ->
                 let a, sr = inst_pass cpu.data cpu.sr in
                 Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
@@ -1515,200 +1682,46 @@ module Cpu = struct
               | CMP ->
                 let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
                 Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-              | STA -> Some { cpu with data = cpu.a; rw = false; cycle = 6 }
+              | STA ->
+                let data = cpu.a in
+                Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
               | _ -> failwith "Not implemened")
-          | ABSOLUTE ->
-            let data, sr =
-              match cpu.ir.inst with
-              | ASL -> inst_asl cpu.data cpu.sr
-              | LSR -> inst_lsr cpu.data cpu.sr
-              | ROR -> inst_ror cpu.data cpu.sr
-              | ROL -> inst_rol cpu.data cpu.sr
-              | INC -> inst_inc cpu.data cpu.sr
-              | DEC -> inst_dec cpu.data cpu.sr
-              | JSR -> cpu.data, cpu.sr
-              | _ -> failwith "Inst not implemented"
-            in
-            Some { cpu with data; sr; rw = false; cycle = 6 }
-          | ABSOLUTEX ->
-            (match cpu.ir.inst with
-             | LDA ->
-               let a, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | LDY ->
-               let y, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with y; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | EOR ->
-               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | AND ->
-               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ORA ->
-               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ADC ->
-               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | SBC ->
-               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CMP ->
-               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | STA ->
-               let data = cpu.a in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | ASL | LSR | ROR | ROL | INC | DEC ->
-               Some { cpu with data = cpu.data; rw = false; cycle = 6 }
-             | _ -> failwith "Not implemened")
-          | ABSOLUTEY ->
-            (match cpu.ir.inst with
-             | LDA ->
-               let a, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | LDX ->
-               let x, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | STA ->
-               let data = cpu.a in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | EOR ->
-               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | AND ->
-               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ORA ->
-               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ADC ->
-               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | SBC ->
-               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CMP ->
-               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | _ -> failwith "Not implemened")
-          | _ -> failwith "Addressing not implemented")
-       | 6 ->
-         (match cpu.ir.mode with
-          | IMPLIED ->
-            (match cpu.ir.inst with
-             | BRK ->
-               let address =
-                 if cpu.reset then 0xFFFD else if cpu.nmi then 0xFFFB else 0xFFFF
-               in
-               Some
-                 { cpu with address; reset = false; pcl = cpu.data; rw = true; cycle = 7 }
-             | RTS ->
-               let pc = cpu.pc + 1 in
-               Some { cpu with pc; address = pc; rw = true; cycle = 1 }
-             | RTI ->
-               let pch = cpu.data in
-               let pc = (pch lsl 8) lor cpu.pcl in
-               Some { cpu with address = pc; pc; rw = true; cycle = 1 }
-             | _ -> failwith "Inst not implemented")
-          | ZEROPAGEX ->
-            (match cpu.ir.inst with
-             | ASL | LSR | ROR | ROL | INC | DEC ->
-               Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
-             | _ -> failwith "Inst not implemented")
-          | INDEXEDINDIRECT ->
-            (match cpu.ir.inst with
-             | LDA ->
-               let a, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | LDX ->
-               let x, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with x; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | EOR ->
-               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | AND ->
-               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ORA ->
-               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ADC ->
-               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | SBC ->
-               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CMP ->
-               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | STA ->
-               let data = cpu.a in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | _ -> failwith "Not implemened")
-          | INDIRECTINDEXED ->
-            (match cpu.ir.inst with
-             | LDA ->
-               let a, sr = inst_pass cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | EOR ->
-               let a, sr = inst_pass (cpu.a lxor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | AND ->
-               let a, sr = inst_pass (cpu.a land cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ORA ->
-               let a, sr = inst_pass (cpu.a lor cpu.data) cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | ADC ->
-               let a, sr = inst_adc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | SBC ->
-               let a, sr = inst_sbc cpu.a cpu.data cpu.sr in
-               Some { cpu with a; sr; address = cpu.pc; rw = true; cycle = 1 }
-             | CMP ->
-               let _, sr = inst_cmp cpu.a cpu.data cpu.sr in
-               Some { cpu with sr; address = cpu.pc; rw = true; cycle = 1 }
-             | STA ->
-               let data = cpu.a in
-               Some { cpu with data; address = cpu.pc; rw = true; cycle = 1 }
-             | _ -> failwith "Not implemened")
-          | ABSOLUTE ->
-            (match cpu.ir.inst with
-             | ASL | LSR | ROR | ROL | INC | DEC ->
-               Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
-             | JSR ->
-               let pc = (cpu.pch lsl 8) lor cpu.pcl in
-               Some { cpu with pc; address = pc; rw = true; cycle = 1 }
-             | _ -> failwith "Inst not implemented")
-          | ABSOLUTEX ->
-            let data, sr =
-              match cpu.ir.inst with
-              | ASL -> inst_asl cpu.data cpu.sr
-              | LSR -> inst_lsr cpu.data cpu.sr
-              | ROR -> inst_ror cpu.data cpu.sr
-              | ROL -> inst_rol cpu.data cpu.sr
-              | INC -> inst_inc cpu.data cpu.sr
-              | DEC -> inst_dec cpu.data cpu.sr
-              | _ -> failwith "Inst not implemented"
-            in
-            Some { cpu with data; sr; rw = false; cycle = 7 }
-          | _ -> failwith "Addressing not implemented")
-       | 7 ->
-         (match cpu.ir.mode with
-          | IMPLIED ->
-            (match cpu.ir.inst with
-             | BRK ->
-               let pch = cpu.data in
-               let address = (pch lsl 8) lor cpu.pcl in
-               Some { cpu with address; pc = address; rw = true; cycle = 1 }
-             | _ -> failwith "Inst not implemented")
-          | ABSOLUTEX ->
-            (match cpu.ir.inst with
-             | ASL | LSR | ROR | ROL | INC | DEC ->
-               Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
-             | _ -> failwith "Inst not implemented")
-          | _ -> failwith "Addressing not implemented")
-       | _ -> failwith "Cycle Unimplemented")
+           | ABSOLUTE ->
+             (match cpu.ir.inst with
+              | ASL | LSR | ROR | ROL | INC | DEC ->
+                Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
+              | JSR ->
+                let pc = (cpu.pch lsl 8) lor cpu.pcl in
+                Some { cpu with pc; address = pc; rw = true; cycle = 1 }
+              | _ -> failwith "Inst not implemented")
+           | ABSOLUTEX ->
+             let data, sr =
+               match cpu.ir.inst with
+               | ASL -> inst_asl cpu.data cpu.sr
+               | LSR -> inst_lsr cpu.data cpu.sr
+               | ROR -> inst_ror cpu.data cpu.sr
+               | ROL -> inst_rol cpu.data cpu.sr
+               | INC -> inst_inc cpu.data cpu.sr
+               | DEC -> inst_dec cpu.data cpu.sr
+               | _ -> failwith "Inst not implemented"
+             in
+             Some { cpu with data; sr; rw = false; cycle = 7 }
+           | _ -> failwith "Addressing not implemented")
+        | 7 ->
+          (match cpu.ir.mode with
+           | IMPLIED ->
+             (match cpu.ir.inst with
+              | BRK ->
+                let pch = cpu.data in
+                let address = (pch lsl 8) lor cpu.pcl in
+                Some { cpu with address; pc = address; rw = true; cycle = 1 }
+              | _ -> failwith "Inst not implemented")
+           | ABSOLUTEX ->
+             (match cpu.ir.inst with
+              | ASL | LSR | ROR | ROL | INC | DEC ->
+                Some { cpu with address = cpu.pc; rw = true; cycle = 1 }
+              | _ -> failwith "Inst not implemented")
+           | _ -> failwith "Addressing not implemented")
+        | _ -> failwith "Cycle Unimplemented")
   ;;
 end
