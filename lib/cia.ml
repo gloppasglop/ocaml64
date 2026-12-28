@@ -109,10 +109,13 @@ F   CRB
 
   let read chip =
     match chip.rs with
-    | 0 -> { chip with data = chip.pa; pra = chip.pa; pcb = false }
+    | 0 ->
+      let data = chip.pra land chip.ddra lor (chip.pa land (lnot chip.ddra land 0xFF)) in
+      { chip with data; pcb = false }
     | 1 ->
       (* Stdio.printf "READING CIA PRB: %02X\n%!" chip.pb; *)
-      { chip with data = chip.pb; prb = chip.pb; pcb = true }
+      let data = chip.prb land chip.ddrb lor (chip.pb land (lnot chip.ddrb land 0xFF)) in
+      { chip with data; pcb = true }
       (* TODO: Handle timer than can influence PB7 and PB6 *)
     | 2 -> { chip with data = chip.ddra; pcb = false }
     | 3 -> { chip with data = chip.ddrb; pcb = false }
@@ -145,7 +148,7 @@ F   CRB
     match chip.rs with
     | 0 ->
       (* PortA = value | (PortA & (~DDRA & 0xFF)); *)
-      let pa = chip.data lor (chip.pa land (lnot chip.ddra land 0xFF)) in
+      (* let pa = chip.data lor (chip.pa land (lnot chip.ddra land 0xFF)) in *)
       (* let pa = 0x00 in *)
       (* Stdio.printf *)
       (* "A: Writing %02X Before: pra: %02X ddra: %02X pa: %02X After: pa=pra=%02X\n" *)
@@ -154,10 +157,11 @@ F   CRB
       (* chip.ddra *)
       (* chip.pa *)
       (* pa; *)
-      { chip with pa; pra = pa; pcb = false }
+      (* { chip with pa; pra = pa; pcb = false } *)
+      { chip with pra = chip.data; pcb = false }
     | 1 ->
       (* let pb = chip.prb lor (chip.data land chip.ddrb) in *)
-      let pb = chip.data lor (chip.pb land (lnot chip.ddrb land 0xFF)) in
+      (* let pb = chip.data lor (chip.pb land (lnot chip.ddrb land 0xFF)) in *)
       (* Stdio.printf *)
       (* "B: Writing %02X Before: prb: %02X ddrb: %02X pb: %02X After: pb=prb=%02X\n" *)
       (* chip.data *)
@@ -165,7 +169,7 @@ F   CRB
       (* chip.ddrb *)
       (* chip.pb *)
       (* pb; *)
-      { chip with prb = pb; pb; pcb = false }
+      { chip with prb = chip.data; pcb = false }
       (* TODO: Handle timer than can influence PB7 and PB6 *)
     | 2 -> { chip with ddra = chip.data; pcb = false }
     | 3 -> { chip with ddrb = chip.data; pcb = false }

@@ -403,7 +403,14 @@ let computer = init_test_computer
 
 let computer =
   { computer with
-    cpu = { computer.cpu with reset = true; pc = 0x400; address = 0x0400; data = 0xd8 }
+    cpu =
+      { computer.cpu with
+        reset = true
+      ; pc = 0x400
+      ; address = 0x0400
+      ; data = 0xd8
+      ; ioport = 0x37
+      }
   ; bus = { address = 0x0400; data = 0xD8 }
   }
 ;;
@@ -506,7 +513,7 @@ let init () =
     ; computer
     ; executions
     ; status = OK
-    ; memory_dump_start = 0x0
+    ; memory_dump_start = 0xFF00
     ; memory_dump_start_input = "0"
     ; buffer = Trace.create 2_000_000
     ; to_swapper = Domainslib.Chan.make_bounded 1

@@ -76,6 +76,103 @@ module Computer = struct
     | KEY_PLUS
     | KEY_INSERTDELETE
 
+  (*
+    PLA (906114-01)
+    INPUTS:
+      - cpuaddr : full 16-bit CPU address (A15..A12 used)
+      - vicaddr : full 16-bit VIC-II address including CIA2 bank bits (VA14..VA12 used)
+      - aec     : set by VIC-II; true = CPU owns bus, false = VIC-II owns bus
+      - rw      : true = Read, false = Write
+      - ba      : Bus Available from VIC-II; gates I/O reads when low (stalled CPU)
+      - ncas    : active-low DRAM Column Address Strobe (false = asserted)
+      - ioport  : 6510 port $01 (low 3 bits: bit0=LORAM, bit1=HIRAM, bit2=CHAREN)
+      - nexrom  : active-low cartridge /EXROM (true = high / no cartridge)
+      - ngame   : active-low cartridge /GAME  (true = high / no cartridge)
+    OUTPUT (mutually exclusive chip-select target):
+      - Basic    : BASIC ROM 0xA000-0xBFFF
+      - Kernal   : KERNAL ROM 0xE000-0xFFFF
+      - Charom   : Character ROM (0xD000-0xDFFF for CPU; 0x1000-0x1FFF/0x9000-0x9FFF for VIC-II)
+      - Io       : I/O Block 0xD000-0xDFFF (write = true corresponds to /GRW low for Color RAM)
+      - Roml     : Cartridge ROML 0x8000-0x9FFF
+      - Romh     : Cartridge ROMH 0xA000-0xBFFF (16K cart) or 0xE000-0xFFFF / VIC $3/$7/$B/$F (Ultimax)
+      - Ram      : 64 KB DRAM (/CASRAM active, gated by ncas)
+      - Open_bus : No internal/cartridge target selected
+  *)
+  type pla_output =
+    | Basic
+    | Kernal
+    | Charom
+    | Io of { write : bool }
+    | Roml
+    | Romh
+    | Ram
+    | Open_bus
+
+  type io_device =
+    | Vic
+    | Sid
+    | Color_ram
+    | Cia1
+    | Cia2
+    | Io1
+    | Io2
+
+  (*
+    For I/O memory is between 0xD000 and 0xDFFF
+    The second hex digit will tells whcih I/ device
+    is addressed
+    
+  *)
+  let decode_io addr =
+    match (addr lsr 8) land 0xF with
+    | 0x0 | 0x1 | 0x2 | 0x3 -> Vic
+    | 0x4 | 0x5 | 0x6 | 0x7 -> Sid
+    | 0x8 | 0x9 | 0xA | 0xB -> Color_ram
+    | 0xC -> Cia1
+    | 0xD -> Cia2
+    | 0xE -> Io1
+    | 0xF -> Io2
+    | _ -> failwith "Impossible device in decode_io"
+  ;;
+
+  let pla ~cpuaddr ~vicaddr ~aec ~rw ~ba ~ncas ~ioport ~nexrom ~ngame =
+    let loram = ioport land 0b001 <> 0 in
+    let hiram = ioport land 0b010 <> 0 in
+    let charen = ioport land 0b100 <> 0 in
+    let cpu_top = (cpuaddr lsr 12) land 0xF in
+    let vic_top = (vicaddr lsr 12) land 0b111 in
+    let ultimax = nexrom && not ngame in
+    let ram_or_open = if ncas then Open_bus else Ram in
+    if not aec
+    then (
+      match ultimax, vic_top with
+      | true, (0b011 | 0b111) -> Romh
+      | false, 0b001 -> Charom
+      | _ -> ram_or_open)
+    else if ultimax
+    then (
+      match cpu_top, rw, ba with
+      | 0x0, _, _ -> ram_or_open
+      | (0x8 | 0x9), true, _ -> Roml
+      | 0xD, false, _ -> Io { write = true }
+      | 0xD, true, true -> Io { write = false }
+      | (0xE | 0xF), true, _ -> Romh
+      | _ -> Open_bus)
+    else (
+      match cpu_top, rw with
+      | (0x8 | 0x9), true when (not nexrom) && loram && hiram -> Roml
+      | (0xA | 0xB), true when ngame && loram && hiram -> Basic
+      | (0xA | 0xB), true when (not nexrom) && (not ngame) && hiram -> Romh
+      | 0xD, _ when hiram || (loram && ngame) ->
+        if charen
+        then if ba || not rw then Io { write = not rw } else ram_or_open
+        else if rw
+        then Charom
+        else ram_or_open
+      | (0xE | 0xF), true when hiram -> Kernal
+      | _ -> ram_or_open)
+  ;;
+
   module Bank = struct
     module T = struct
       type t =
@@ -94,19 +191,23 @@ module Computer = struct
     type t
 
     val create : string option -> string option -> string option -> string option -> t
+    val read_pla : t -> pla_output -> int -> int
+    val write_pla : t -> pla_output -> int -> int -> unit
     val read : t -> int -> int
     val write : t -> int -> int -> unit
+    val to_string : pla_output -> string
   end
 
   module Mem : MMU = struct
-    type t = (Bank.t, int array, Bank.comparator_witness) Map.t
-
-    (* type t = *)
-    (* { ram : int array *)
-    (* ; basic : int array *)
-    (* ; kernal : int array *)
-    (* ; chargen : int array *)
-    (* } *)
+    type t =
+      { ram : int array (* 65566 bytes - 64 KB main RAM *)
+      ; basic : int array (* 8192 bytes - Basic ROM *)
+      ; kernal : int array (* 8192 bytes - Kernal ROM *)
+      ; chargen : int array (* 4096 bytes - Character ROM *)
+      ; color_ram : int array (* 1024 bytes - Color RAM*)
+      ; roml : int array (* 8192 bytes - Cartridge *)
+      ; romh : int array (* 8192 bytes -  Cartridge *)
+      }
 
     (* TODO: Adjust sizes *)
     (* TODO: Check out of bound writes *)
@@ -120,119 +221,97 @@ module Computer = struct
     ;;
 
     let create ram_file basic_rom_file kernal_rom_file chargen_rom_file =
-      Map.empty (module Bank)
-      |> Map.set ~key:RAM ~data:(load_bin ram_file (Array.create ~len:65536 0xFF))
-      |> Map.set ~key:BASIC ~data:(load_bin basic_rom_file (Array.create ~len:8192 0xFF))
-      |> Map.set
-           ~key:KERNAL
-           ~data:(load_bin kernal_rom_file (Array.create ~len:8192 0xFF))
-      |> Map.set
-           ~key:CHARGEN
-           ~data:(load_bin chargen_rom_file (Array.create ~len:4096 0xFF))
+      let ram = load_bin ram_file (Array.create ~len:65536 0xFF) in
+      let basic = load_bin basic_rom_file (Array.create ~len:8192 0xFF) in
+      let kernal = load_bin kernal_rom_file (Array.create ~len:8192 0xFF) in
+      let chargen = load_bin chargen_rom_file (Array.create ~len:4096 0xFF) in
+      let color_ram = Array.create ~len:1024 0x00 in
+      let roml = Array.create ~len:8192 0x00 in
+      let romh = Array.create ~len:8192 0x00 in
+      { ram; basic; kernal; chargen; color_ram; roml; romh }
     ;;
 
-    (* | p when page < 16 -> failwith "TODO" *)
-    (* | p when page < 128 -> failwith "TODO" *)
-    (* | p when page < 160 -> failwith "TODO" *)
-    (* | p when page < 192 -> failwith "TODO" *)
-    (* | p when page < 208 -> failwith "TODO" *)
-    (* | p when page < 224 -> failwith "TODO" *)
-    (* | p when page < 256 -> failwith "TODO" *)
-
-    let read mem i =
-      let ram = Map.find_exn mem Bank.RAM in
-      let basic = Map.find_exn mem Bank.BASIC in
-      let kernal = Map.find_exn mem Bank.KERNAL in
-      let chargen = Map.find_exn mem Bank.CHARGEN in
-      let cpu_control_lines = ram.(1) land 0b0000_0111 in
-      let page = i land 0xFF00 in
-      match cpu_control_lines with
-      | 0b0111 ->
-        (match page with
-         | p when p < 0xA000 -> ram.(i)
-         | p when p < 0xC000 -> basic.(i - 0xA000)
-         | p when p < 0xD000 -> ram.(i)
-         (* TODO Remove temporary hack to put all VI-II to 0*)
-         (* | p when p < 0xE000 -> failwith "READ FROM I/O DEVICES" *)
-         | p when p < 0xE000 -> ram.(i)
-         | p when p < 0x10000 -> kernal.(i - 0xE000)
-         | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0110 ->
-        (match page with
-         | p when p < 0xD000 -> ram.(i)
-         (* | p when p < 0xE000 -> failwith "READ FROM I/O DEVICES" *)
-         | p when p < 0xE000 -> ram.(i)
-         | p when p < 0x10000 -> kernal.(i - 0xE000)
-         | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0101 ->
-        (match page with
-         | p when p < 0xD000 -> ram.(i)
-         (* | p when p < 0xE000 -> failwith "READ FROM I/O DEVICES" *)
-         | p when p < 0xE000 -> ram.(i)
-         | p when p < 0x10000 -> ram.(i)
-         | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0100 -> ram.(i)
-      | 0b0011 ->
-        (match page with
-         | p when p < 0xA000 -> ram.(i)
-         | p when p < 0xC000 -> basic.(i - 0xA000)
-         | p when p < 0xD000 -> ram.(i)
-         | p when p < 0xE000 -> chargen.(i - 0xD000)
-         | p when p < 0x10000 -> kernal.(i - 0xE000)
-         | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0010 ->
-        (match page with
-         | p when p < 0xD000 -> ram.(i)
-         | p when p < 0xE000 -> chargen.(i - 0xD000)
-         | p when p < 0x10000 -> kernal.(i - 0xE000)
-         | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0001 ->
-        (match page with
-         | p when p < 0xD000 -> ram.(i)
-         | p when p < 0xE000 -> chargen.(i - 0xD000)
-         | p when p < 0x10000 -> ram.(i)
-         | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0000 -> ram.(i)
-      | _ ->
-        failwith
-          (Printf.sprintf
-             "Impossible value for cpu control line : %04X"
-             cpu_control_lines)
+    let to_string pla_out =
+      match pla_out with
+      | Ram -> "RAM"
+      | Basic -> "BASIC"
+      | Kernal -> "KERNAL"
+      | Charom -> "CHAROM"
+      | Roml -> "ROML"
+      | Romh -> "ROMH"
+      | Open_bus -> "OPEN_BUS"
+      | Io _ -> "IO"
     ;;
 
-    let write mem i value =
-      let ram = Map.find_exn mem Bank.RAM in
-      let cpu_control_lines = ram.(1) land 0b0000_0111 in
-      let page = i land 0xFF00 in
-      match cpu_control_lines with
-      | 0b0111 ->
-        (match page with
-         | p when p < 0xD000 -> ram.(i) <- value
-         (* | p when p < 0xE000 -> failwith "WRITE TO I/O DEVICES" *)
-         | p when p < 0xE000 -> ram.(i) <- value
-         | p when p < 0x10000 -> ram.(i) <- value
-         | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0110 ->
-        (match page with
-         | p when p < 0xD000 -> ram.(i) <- value
-         (* | p when p < 0xE000 -> failwith "WRITE TO I/O DEVICES" *)
-         | p when p < 0xE000 -> ram.(i) <- value
-         | p when p < 0x10000 -> ram.(i) <- value
-         | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0101 ->
-        (match page with
-         | p when p < 0xD000 -> ram.(i) <- value
-         (* | p when p < 0xE000 -> failwith "WRITE TO I/O DEVICES" *)
-         | p when p < 0xE000 -> ram.(i) <- value
-         | p when p < 0x10000 -> ram.(i) <- value
-         | _ -> failwith "Impossible page cannot be greater than 255")
-      | 0b0100 | 0b0011 | 0b0010 | 0b0001 | 0b0000 -> ram.(i) <- value
-      | _ ->
-        failwith
-          (Printf.sprintf
-             "Impossible value for cpu control line : %04X"
-             cpu_control_lines)
+    let read_pla mem pla_out addr =
+      (* printf "--- read_pla --- %s %04X\n" (to_string pla_out) addr; *)
+      (* pla_output_to_string pla_out; *)
+      match pla_out with
+      | Ram -> mem.ram.(addr)
+      | Basic -> mem.basic.(addr land 0x1FFF)
+      | Kernal -> mem.kernal.(addr land 0x1FFF)
+      | Charom -> mem.chargen.(addr land 0x0FFF)
+      | Roml -> mem.roml.(addr land 0x1FFF)
+      | Romh -> mem.romh.(addr land 0x1FFF)
+      | Open_bus -> 0XFF (* TODO This may not be correct. *)
+      | Io _ ->
+        (match decode_io addr with
+         | Color_ram -> mem.color_ram.(addr land 0x03FF)
+         | Vic | Sid | Cia1 | Cia2 | Io1 | Io2 ->
+           failwith "IO case should have been handled elsewhere")
     ;;
+
+    let read mem addr = read_pla mem Ram addr
+
+    let write_pla mem pla_out addr value =
+      (* printf *)
+      (* "Writing to %s addr: %04X value: %02X\n" *)
+      (* (pla_output_to_string pla_out) *)
+      (* addr *)
+      (* value; *)
+      match pla_out with
+      | Ram -> mem.ram.(addr) <- value
+      | Basic | Kernal | Charom | Roml | Romh | Open_bus -> ()
+      | Io { write = false } -> ()
+      | Io { write = true } ->
+        (match decode_io addr with
+         | Color_ram -> mem.color_ram.(addr land 0x3FF) <- value land 0x0F
+         | Vic | Sid | Cia1 | Cia2 | Io1 | Io2 -> ())
+    ;;
+
+    let write mem addr value = write_pla mem Ram addr value
+    (* let ram = Map.find_exn mem Bank.RAM in *)
+    (* let cpu_control_lines = ram.(1) land 0b0000_0111 in *)
+    (* let page = i land 0xFF00 in *)
+    (* match cpu_control_lines with *)
+    (* | 0b0111 -> *)
+    (* (match page with *)
+    (* | p when p < 0xD000 -> ram.(i) <- value *)
+    (* | p when p < 0xE000 -> failwith "WRITE TO I/O DEVICES" *)
+    (* | p when p < 0xE000 -> ram.(i) <- value *)
+    (* | p when p < 0x10000 -> ram.(i) <- value *)
+    (* | _ -> failwith "Impossible page cannot be greater than 255") *)
+    (* | 0b0110 -> *)
+    (* (match page with *)
+    (* | p when p < 0xD000 -> ram.(i) <- value *)
+    (* | p when p < 0xE000 -> failwith "WRITE TO I/O DEVICES" *)
+    (* | p when p < 0xE000 -> ram.(i) <- value *)
+    (* | p when p < 0x10000 -> ram.(i) <- value *)
+    (* | _ -> failwith "Impossible page cannot be greater than 255") *)
+    (* | 0b0101 -> *)
+    (* (match page with *)
+    (* | p when p < 0xD000 -> ram.(i) <- value *)
+    (* | p when p < 0xE000 -> failwith "WRITE TO I/O DEVICES" *)
+    (* | p when p < 0xE000 -> ram.(i) <- value *)
+    (* | p when p < 0x10000 -> ram.(i) <- value *)
+    (* | _ -> failwith "Impossible page cannot be greater than 255") *)
+    (* | 0b0100 | 0b0011 | 0b0010 | 0b0001 | 0b0000 -> ram.(i) <- value *)
+    (* | _ -> *)
+    (* failwith *)
+    (* (Printf.sprintf *)
+    (* "Impossible value for cpu control line : %04X" *)
+    (* cpu_control_lines) *)
+    (* ;; *)
   end
 
   type t =
@@ -280,85 +359,132 @@ module Computer = struct
     }
   ;;
 
-  let keypressed_to_ports porta portb c =
-    match c with
+  let keypressed_to_masks = function
     (* | 'A' -> porta land 0b1111_1101, portb land 0b1111_1011 *)
     (* COLUMN 1 - PORT A Bit 7 *)
-    | KEY_RUNSTOP -> porta land 0b0111_1111, portb land 0b0111_1111
-    (* | KEY_Q -> porta land 0b0111_1111, portb land 0b1011_1111 *)
-    | KEY_Q -> porta land 0b0, portb land 0b1011_1111
-    | KEY_COMMODORE -> porta land 0b0111_1111, portb land 0b1101_1111
-    | KEY_SPACE -> porta land 0b0111_1111, portb land 0b1110_1111
-    | KEY_2 -> porta land 0b0111_1111, portb land 0b1111_0111
-    | KEY_CONTROL -> porta land 0b0111_1111, portb land 0b1111_1011
-    | KEY_LEFTARROW -> porta land 0b0111_1111, portb land 0b1111_1101
-    | KEY_1 -> porta land 0b0111_1111, portb land 0b1111_1110
+    | KEY_RUNSTOP -> 0b0111_1111, 0b0111_1111
+    | KEY_Q -> 0b0111_1111, 0b1011_1111
+    | KEY_COMMODORE -> 0b0111_1111, 0b1101_1111
+    | KEY_SPACE -> 0b0111_1111, 0b1110_1111
+    | KEY_2 -> 0b0111_1111, 0b1111_0111
+    | KEY_CONTROL -> 0b0111_1111, 0b1111_1011
+    | KEY_LEFTARROW -> 0b0111_1111, 0b1111_1101
+    | KEY_1 -> 0b0111_1111, 0b1111_1110
     (* COLUMN 2 - PORT A Bit 6 *)
-    | KEY_SLASH -> porta land 0b1011_1111, portb land 0b0111_1111
-    | KEY_UPARROW -> porta land 0b1011_1111, portb land 0b1011_1111
-    | KEY_EQUAL -> porta land 0b1011_1111, portb land 0b1101_1111
-    | KEY_RIGHTSHIFT -> porta land 0b1011_1111, portb land 0b1110_1111
-    | KEY_CLEARHOME -> porta land 0b1011_1111, portb land 0b1111_0111
-    | KEY_SEMICOLON -> porta land 0b1011_1111, portb land 0b1111_1011
-    | KEY_ASTERISK -> porta land 0b1011_1111, portb land 0b1111_1101
-    | KEY_POUND -> porta land 0b1011_1111, portb land 0b1111_1110
+    | KEY_SLASH -> 0b1011_1111, 0b0111_1111
+    | KEY_UPARROW -> 0b1011_1111, 0b1011_1111
+    | KEY_EQUAL -> 0b1011_1111, 0b1101_1111
+    | KEY_RIGHTSHIFT -> 0b1011_1111, 0b1110_1111
+    | KEY_CLEARHOME -> 0b1011_1111, 0b1111_0111
+    | KEY_SEMICOLON -> 0b1011_1111, 0b1111_1011
+    | KEY_ASTERISK -> 0b1011_1111, 0b1111_1101
+    | KEY_POUND -> 0b1011_1111, 0b1111_1110
     (* COLUMN 3 - PORT A Bit 5 *)
-    | KEY_COMMA -> porta land 0b1101_1111, portb land 0b0111_1111
-    | KEY_AT -> porta land 0b1101_1111, portb land 0b1011_1111
-    | KEY_COLON -> porta land 0b1101_1111, portb land 0b1101_1111
-    | KEY_PERIOD -> porta land 0b1101_1111, portb land 0b1110_1111
-    | KEY_MINUS -> porta land 0b1101_1111, portb land 0b1111_0111
-    | KEY_L -> porta land 0b1101_1111, portb land 0b1111_1011
-    | KEY_P -> porta land 0b1101_1111, portb land 0b1111_1101
-    | KEY_PLUS -> porta land 0b1101_1111, portb land 0b1111_1110
+    | KEY_COMMA -> 0b1101_1111, 0b0111_1111
+    | KEY_AT -> 0b1101_1111, 0b1011_1111
+    | KEY_COLON -> 0b1101_1111, 0b1101_1111
+    | KEY_PERIOD -> 0b1101_1111, 0b1110_1111
+    | KEY_MINUS -> 0b1101_1111, 0b1111_0111
+    | KEY_L -> 0b1101_1111, 0b1111_1011
+    | KEY_P -> 0b1101_1111, 0b1111_1101
+    | KEY_PLUS -> 0b1101_1111, 0b1111_1110
     (* COLUMN 4 - PORT A Bit 4 *)
-    | KEY_N -> porta land 0b1110_1111, portb land 0b0111_1111
-    | KEY_O -> porta land 0b1110_1111, portb land 0b1011_1111
-    | KEY_K -> porta land 0b1110_1111, portb land 0b1101_1111
-    | KEY_M -> porta land 0b1110_1111, portb land 0b1110_1111
-    | KEY_0 -> porta land 0b1110_1111, portb land 0b1111_0111
-    | KEY_J -> porta land 0b1110_1111, portb land 0b1111_1011
-    | KEY_I -> porta land 0b1110_1111, portb land 0b1111_1101
-    | KEY_9 -> porta land 0b1110_1111, portb land 0b1111_1110
+    | KEY_N -> 0b1110_1111, 0b0111_1111
+    | KEY_O -> 0b1110_1111, 0b1011_1111
+    | KEY_K -> 0b1110_1111, 0b1101_1111
+    | KEY_M -> 0b1110_1111, 0b1110_1111
+    | KEY_0 -> 0b1110_1111, 0b1111_0111
+    | KEY_J -> 0b1110_1111, 0b1111_1011
+    | KEY_I -> 0b1110_1111, 0b1111_1101
+    | KEY_9 -> 0b1110_1111, 0b1111_1110
     (* COLUMN 5 - PORT A Bit 3 *)
-    | KEY_V -> porta land 0b1111_0111, portb land 0b0111_1111
-    | KEY_U -> porta land 0b1111_0111, portb land 0b1011_1111
-    | KEY_H -> porta land 0b1111_0111, portb land 0b1101_1111
-    | KEY_B -> porta land 0b1111_0111, portb land 0b1110_1111
-    | KEY_8 -> porta land 0b1111_0111, portb land 0b1111_0111
-    | KEY_G -> porta land 0b1111_0111, portb land 0b1111_1011
-    | KEY_Y -> porta land 0b1111_0111, portb land 0b1111_1101
-    | KEY_7 -> porta land 0b1111_0111, portb land 0b1111_1110
+    | KEY_V -> 0b1111_0111, 0b0111_1111
+    | KEY_U -> 0b1111_0111, 0b1011_1111
+    | KEY_H -> 0b1111_0111, 0b1101_1111
+    | KEY_B -> 0b1111_0111, 0b1110_1111
+    | KEY_8 -> 0b1111_0111, 0b1111_0111
+    | KEY_G -> 0b1111_0111, 0b1111_1011
+    | KEY_Y -> 0b1111_0111, 0b1111_1101
+    | KEY_7 -> 0b1111_0111, 0b1111_1110
     (* COLUMN 6 - PORT A Bit 2 *)
-    | KEY_X -> porta land 0b1111_1011, portb land 0b0111_1111
-    | KEY_T -> porta land 0b1111_1011, portb land 0b1011_1111
-    | KEY_F -> porta land 0b1111_1011, portb land 0b1101_1111
-    | KEY_C -> porta land 0b1111_1011, portb land 0b1110_1111
-    | KEY_6 -> porta land 0b1111_1011, portb land 0b1111_0111
-    | KEY_D -> porta land 0b1111_1011, portb land 0b1111_1011
-    | KEY_R -> porta land 0b1111_1011, portb land 0b1111_1101
-    | KEY_5 -> porta land 0b1111_1011, portb land 0b1111_1110
+    | KEY_X -> 0b1111_1011, 0b0111_1111
+    | KEY_T -> 0b1111_1011, 0b1011_1111
+    | KEY_F -> 0b1111_1011, 0b1101_1111
+    | KEY_C -> 0b1111_1011, 0b1110_1111
+    | KEY_6 -> 0b1111_1011, 0b1111_0111
+    | KEY_D -> 0b1111_1011, 0b1111_1011
+    | KEY_R -> 0b1111_1011, 0b1111_1101
+    | KEY_5 -> 0b1111_1011, 0b1111_1110
     (* COLUMN 7 - PORT A Bit 1 *)
-    | KEY_SHIFTLOCK -> porta land 0b1111_1101, portb land 0b0111_1111
-    | KEY_E -> porta land 0b1111_1101, portb land 0b1011_1111
-    | KEY_S -> porta land 0b1111_1101, portb land 0b1101_1111
-    | KEY_Z -> porta land 0b1111_1101, portb land 0b1110_1111
-    | KEY_4 -> porta land 0b1111_1101, portb land 0b1111_0111
-    | KEY_A -> porta land 0b1111_1101, portb land 0b1111_1011
-    | KEY_W -> porta land 0b1111_1101, portb land 0b1111_1101
-    | KEY_3 -> porta land 0b1111_1101, portb land 0b1111_1110
+    | KEY_SHIFTLOCK -> 0b1111_1101, 0b0111_1111
+    | KEY_E -> 0b1111_1101, 0b1011_1111
+    | KEY_S -> 0b1111_1101, 0b1101_1111
+    | KEY_Z -> 0b1111_1101, 0b1110_1111
+    | KEY_4 -> 0b1111_1101, 0b1111_0111
+    | KEY_A -> 0b1111_1101, 0b1111_1011
+    | KEY_W -> 0b1111_1101, 0b1111_1101
+    | KEY_3 -> 0b1111_1101, 0b1111_1110
     (* COLUMN 8 - PORT A Bit 0 *)
-    | KEY_CURSOR_UPDOWN -> porta land 0b1111_1110, portb land 0b0111_1111
-    | KEY_F5 -> porta land 0b1111_1110, portb land 0b1011_1111
-    | KEY_F3 -> porta land 0b1111_1110, portb land 0b1101_1111
-    | KEY_F1 -> porta land 0b1111_1110, portb land 0b1110_1111
-    | KEY_F7 -> porta land 0b1111_1110, portb land 0b1111_0111
-    | KEY_CURSOR_LEFTRIGHT -> porta land 0b1111_1110, portb land 0b1111_1011
-    | KEY_RETURN -> porta land 0b1111_1110, portb land 0b1111_1101
-    | KEY_INSERTDELETE -> porta land 0b1111_1110, portb land 0b1111_1110
+    | KEY_CURSOR_UPDOWN -> 0b1111_1110, 0b0111_1111
+    | KEY_F5 -> 0b1111_1110, 0b1011_1111
+    | KEY_F3 -> 0b1111_1110, 0b1101_1111
+    | KEY_F1 -> 0b1111_1110, 0b1110_1111
+    | KEY_F7 -> 0b1111_1110, 0b1111_0111
+    | KEY_CURSOR_LEFTRIGHT -> 0b1111_1110, 0b1111_1011
+    | KEY_RETURN -> 0b1111_1110, 0b1111_1101
+    | KEY_INSERTDELETE -> 0b1111_1110, 0b1111_1110
   ;;
 
-  (* | _ -> porta, portb *)
+  let scan_keyboard ~pra ~ddra ~prb ~ddrb keys =
+    (*
+
+      The keyboard can be seen as an 8x8 matrix. A ke pressed is just a hysical switch
+      connecting pin PA[col] to PBþrow].
+      The CIA uses an acive-low logic with pull-up resistor so the switch can only pill
+      a HIGH pin down to LOW if the other side of the switch is driven LOW
+
+      keys is a list of all pressed keys with col_mask and row_mask
+      we loop over all key and start with initial values all 1s fo portA and PortB
+      (pa_in, pb_in). 
+
+      If a key is pressed and the port is driven low by the CIA, we also pull the bit low
+      on the other port that is connected by the keyboard matrix
+      
+      if ddra = 0, this is an input and pra is ignored, pullups holds the pin HIGH
+      if ddra = 1, this is an output and CIA actiely drives the pin High or LOW
+                   depending on pra value
+
+      pra land ddra keeps pra only for outputs pin (ddra = 1)
+      lnot ddra land 0xFF inverts the ddra bits so than input bits are set to 1
+      (pra land ddra) lor (lnot ddra land 0xFF) computes the driven value of Port A (pa)
+      This should correspond to the following truth table
+ 	    ddra │ pra │ Physical pin state                          │ pa_driven
+      ─────┼─────┼─────────────────────────────────────────────┼─────────────────
+	    0    │ 0   │ Input — pra ignored, pull-up holds pin HIGH │ 1
+  	  0    │ 1   │ Input — pull-up holds pin HIGH              │ 1
+  	  1    │ 0   │ Output — CIA actively drives pin LOW (0V)   │ 0
+  	  1    │ 1   │ Output — CIA drives pin HIGH (+5V)          │ 1
+    *)
+    let pa_driven = pra land ddra lor (lnot ddra land 0xFF) in
+    let pb_driven = prb land ddrb lor (lnot ddrb land 0xFF) in
+    List.fold keys ~init:(0xFF, 0xFF) ~f:(fun (pa_in, pb_in) key ->
+      (*
+      If CIA is driving the column of the keypressed LOW on port A LOW, then the closed switch
+      will also set the column of the keypresse to LOW on port B otherwise we leave pb unchanged
+    *)
+      let col_mask, row_mask = keypressed_to_masks key in
+      let pb_in =
+        if pa_driven land (lnot col_mask land 0xFF) = 0
+        then pb_in land row_mask
+        else pb_in
+      in
+      let pa_in =
+        if pb_driven land (lnot row_mask land 0xFF) = 0
+        then pa_in land col_mask
+        else pa_in
+      in
+      pa_in, pb_in)
+  ;;
 
   let get_bank bank mem = Map.find_exn mem bank
 
@@ -366,12 +492,68 @@ module Computer = struct
     (* During the first cycle of an struction we need to read from memory we take the value on the bus put it on the data pins of the cpu *)
     (* TODO: Add a mapping function to access the correct bank *)
     (* let cia1_pa, cia1_pb = keypressed_to_ports 0xFF 0xFF KEY_Q in *)
-    let cia1_pa, cia1_pb = keypressed_to_ports cia1.pa cia1.pb KEY_A in
+    let cia1_pa, cia1_pb =
+      scan_keyboard
+        ~pra:cia1.pra
+        ~ddra:cia1.ddra
+        ~prb:cia1.prb
+        ~ddrb:cia1.ddrb
+        [ KEY_A; KEY_RIGHTSHIFT ]
+    in
     let phy2 = cpu.phy2 in
     (* let bus' = { bus with address = cpu.address } in *)
+    (*
+      TODO: AEC should be driven by the VIC
+            phy2 low: vic drives aec to low
+            phy2 high - normal cycle: vic drives aec to high
+            phy2 high - badline/sprite fetch: after pulling BA low 3 cycle before to halt CPU
+                                              via RDY, vic holds aec to low so that it has both
+                                              cycles for itself
+    *)
+    let aec = phy2 in
     let computer =
+      (*
+        TODO:
+          - Handle ioport correcly
+          - Handle ba (by the Vic)
+          - Handle ncas
+          - Handle nexrom and ngame
+       *)
       match phy2 with
       | false ->
+        (* VIC-II Phase *)
+        let _pla_out =
+          pla
+            ~cpuaddr:bus.address
+            ~vicaddr:0xFF
+            ~aec
+            ~rw:cpu.rw
+            ~ba:true
+            ~ncas:false
+            ~ioport:cpu.ioport
+            ~nexrom:true
+            ~ngame:true
+        in
+        (* VIC-II Phase *)
+        (*
+           • Bus ownership (AEC = Low): The VIC-II pulls AEC (Address Enable Control) LOW,
+            which puts the 6510’s address bus (A0–A15) and R/W line into high-impedance
+            (tri-state; a board pull-up keeps R/W high = read).
+           • VIC-II bus activity: The VIC-II places its own address on the bus
+             (14 bits from VIC-II + 2 ban bits from CIA2 Port A)
+             to fetch character/bitmap/sprite data or perform a DRAM refresh, and reads
+             the resulting byte from the data bus (D0–D7).
+           • 6510 internal work: Meanwhile, the 6510 processes the byte it latched at the end
+             of the previous cycle, computes the next address and R/W state internally,
+             and prepares to drive them.  
+        *)
+
+        (* TODO : Call VIC-II *)
+        let rw = true in
+        let aec = false in
+        let _ =
+          tick (Some { cpu with phy2; rw; aec; data = bus.data; address = bus.address })
+        in
         let rs = cpu.address land 0x000F in
         let cia1 =
           Cia.tick
@@ -398,144 +580,125 @@ module Computer = struct
           ; cia2
           }
       | true ->
+        (* CPU Phase *)
         (* TODO: Handle RDY correctly . See VIC-II timing info*)
-        let operand =
-          if cpu.cycle = 1
-          then (
-            (* Read the next two bytes from memory *)
-            (* Even if it makes no sense. This is just for debug instruction printing *)
-            let oplow = Mem.read mem ((bus.address + 1) land 0xFFFF) in
-            let ophigh = Mem.read mem ((bus.address + 2) land 0xFFFF) in
-            (ophigh lsl 8) lor oplow)
-          else operand
+        let aec = true in
+        let cpu' =
+          tick (Some { cpu with phy2; aec; data = bus.data; address = bus.address })
         in
-        let cpu' = tick (Some { cpu with data = bus.data; address = bus.address }) in
         (match cpu' with
          | None -> None
          | Some cpu' ->
+           let pla_out =
+             pla
+               ~cpuaddr:cpu'.address
+               ~vicaddr:0xFF
+               ~aec
+               ~rw:cpu'.rw
+               ~ba:true
+               ~ncas:false
+               ~ioport:cpu'.ioport
+               ~nexrom:true
+               ~ngame:true
+           in
+           let io_dev =
+             match pla_out with
+             | Io _ -> Some (decode_io cpu'.address)
+             | _ -> None
+           in
+           let cia1_csb =
+             match io_dev with
+             | Some Cia1 -> false
+             | _ -> true
+           in
+           let cia2_csb =
+             match io_dev with
+             | Some Cia2 -> false
+             | _ -> true
+           in
+           let operand =
+             if cpu.cycle = 1
+             then (
+               (* Read the next two bytes from memory *)
+               (* Even if it makes no sense. This is just for debug instruction printing *)
+               let oplow = Mem.read_pla mem pla_out ((bus.address + 1) land 0xFFFF) in
+               let ophigh = Mem.read_pla mem pla_out ((bus.address + 2) land 0xFFFF) in
+               (ophigh lsl 8) lor oplow)
+             else operand
+           in
+           (* printf *)
+           (* "PLA %s: rw: %b addr: %04X \n" *)
+           (* (Mem.to_string pla_out) *)
+           (* cpu.rw *)
+           (* bus.address; *)
            let rs = cpu'.address land 0x000F in
-           (match cpu'.rw with
-            | true ->
-              let cia1 =
-                Cia.tick
-                  { cia1 with
-                    phy2
-                  ; csb = not (cpu'.address land 0xFF00 = 0xDC00)
-                  ; rw =
-                      cpu'.rw
-                      (* TODO : Chect if we need to do something different depending on ddr *)
-                  ; pa = cia1_pa
-                  ; pb = cia1_pb
-                  ; rs
-                  }
-              in
-              let cia2 =
-                Cia.tick
-                  { cia2 with
-                    phy2
-                  ; csb = not (cpu'.address land 0xFF00 = 0xDD00)
-                  ; rw =
-                      cpu'.rw
-                      (* TODO : Chect if we need to do something different depending on ddr *)
-                  ; rs
-                  }
-              in
-              let data =
-                (* TODO: TEMPORARY HACK *)
-                match cpu'.address land 0xFF00 with
-                | 0xDC00 ->
-                  Mem.write mem cpu'.address cia1.data;
-                  cia1.data
-                | 0xDD00 ->
-                  Mem.write mem cpu'.address cia2.data;
-                  cia2.data
-                (* In fact it is DC012 that must be zero until with have VIC *)
-                | 0xD000 -> 0
-                | _ -> Mem.read mem cpu'.address
-              in
-              let irq = (not cia1.irqb) || not cia2.irqb in
-              Some
-                { cpu = { cpu' with phy2 = false; address = cpu'.address; data; irq }
-                ; bus = { address = cpu'.address; data }
-                ; mem
-                ; operand
-                ; cia1
-                ; cia2
-                }
-            | false ->
-              let cia1 =
-                (* printf *)
-                (* "Before calling write phy2: %b %04X %02X %02X rw: %b csb: %b\n" *)
-                (* phy2 *)
-                (* cpu'.address *)
-                (* rs *)
-                (* cpu'.data *)
-                (* cpu'.rw *)
-                (* (not (cpu'.address land 0xFF00 = 0xDC00)); *)
-                Cia.tick
-                  { cia1 with
-                    phy2
-                  ; csb = not (cpu'.address land 0xFF00 = 0xDC00)
-                  ; rw = cpu'.rw
-                  ; rs
-                    (* TODO : Chect if we need to do something different depending on ddr *)
-                  ; pa = cia1_pa
-                  ; pb = cia1_pb
-                  ; data = cpu'.data
-                  }
-              in
-              let cia2 =
-                Cia.tick
-                  { cia2 with
-                    phy2
-                  ; csb = not (cpu'.address land 0xFF00 = 0xDD00)
-                  ; rw = cpu'.rw
-                  ; rs
-                    (* TODO : Chect if we need to do something different depending on ddr *)
-                  ; data = cpu'.data
-                  }
-              in
-              let irq = (not cia1.irqb) || not cia2.irqb in
-              (match cpu'.address with
-               | 0xDC00 | 0xDD00 ->
-                 Mem.write mem cpu'.address cpu'.data;
-                 Some
-                   { cpu =
-                       { cpu' with
-                         phy2 = false
-                       ; address = cpu'.address
-                       ; data = cpu'.data
-                       ; irq
-                       }
-                   ; bus = { address = cpu'.address; data = cpu'.data }
-                   ; mem
-                   ; operand
-                   ; cia1
-                   ; cia2
-                   }
-               | _ ->
-                 Mem.write mem cpu'.address cpu'.data;
-                 Some
-                   { cpu =
-                       { cpu' with
-                         phy2 = false
-                       ; address = cpu'.address
-                       ; data = cpu'.data
-                       ; irq
-                       }
-                   ; bus = { address = cpu'.address; data = cpu'.data }
-                   ; mem
-                   ; operand
-                   ; cia1
-                   ; cia2
-                   })))
+           let cia1 =
+             Cia.tick
+               { cia1 with
+                 phy2
+               ; csb = cia1_csb
+               ; rw = cpu'.rw
+               ; pa = cia1_pa
+               ; pb = cia1_pb
+               ; rs
+               ; data = cpu'.data
+               }
+           in
+           let cia2 =
+             Cia.tick
+               { cia2 with phy2; csb = cia2_csb; rw = cpu'.rw; rs; data = cpu'.data }
+           in
+           let irq = (not cia1.irqb) || not cia2.irqb in
+           let data =
+             match cpu'.rw with
+             | true ->
+               (* TODO: Not sure Color_ram is handled correctly *)
+               (match pla_out with
+                | Io _ ->
+                  (match decode_io cpu'.address with
+                   | Vic ->
+                     0
+                     (* TODO: Vic.read , return 0 makes sure kernal check on raster
+                  pass until we implement Vic *)
+                   | Sid -> bus.data (* TODO: implement sid.read *)
+                   | Color_ram ->
+                     Mem.read_pla mem pla_out cpu'.address lor (bus.data land 0xF0)
+                   | Cia1 -> cia1.data
+                   | Cia2 -> cia2.data
+                   | Io1 | Io2 -> bus.data (* TODO: Check if this is correct *))
+                | Open_bus -> bus.data
+                | Ram | Basic | Kernal | Charom | Roml | Romh ->
+                  Mem.read_pla mem pla_out cpu'.address)
+             | false ->
+               (* TODO: Not sure Color_ram is handled correctly *)
+               (match pla_out with
+                | Io { write = true } ->
+                  (match decode_io cpu'.address with
+                   | Color_ram -> Mem.write_pla mem pla_out cpu'.address cpu'.data
+                   | Cia1 | Cia2 -> () (* Already Handled by Cia tick *)
+                   | Vic | Sid | Io1 | Io2 ->
+                     () (* TODO: Implement sid, vic and io writes *))
+                | Io { write = false } -> ()
+                | Ram | Basic | Kernal | Charom | Roml | Romh | Open_bus ->
+                  Mem.write_pla mem pla_out cpu'.address cpu'.data);
+               cpu'.data
+           in
+           Some
+             { cpu = { cpu' with phy2 = false; address = cpu'.address; data; irq }
+             ; bus = { address = cpu'.address; data }
+             ; mem
+             ; operand
+             ; cia1
+             ; cia2
+             })
     in
     computer
   ;;
 end
 
 let load_pgm banks offset pgm =
-  List.iteri pgm ~f:(fun i data -> Computer.Mem.write banks (offset + i) data)
+  List.iteri pgm ~f:(fun i data ->
+    Computer.Mem.write_pla banks Computer.Ram (offset + i) data)
 ;;
 
 let execute_cycles cycles computer =
@@ -553,7 +716,7 @@ let execute_cycles cycles computer =
 
 let init_test_computer program_start pgm =
   let mem = Computer.Mem.create None None None None in
-  Computer.Mem.write mem 1 0;
+  Computer.Mem.write_pla mem Computer.Ram 1 0;
   let address = program_start in
   let data = List.hd_exn pgm in
   let bus = Computer.{ data; address } in
@@ -9201,5 +9364,110 @@ let%expect_test "testing RESET unmasked" =
     Mem: 0x01FD : 0x83
     Mem: 0x01FE : 0x82
     Mem: 0x01FF : 0x81
+    |}]
+;;
+
+let%expect_test "testing PLA address decoding" =
+  let show ?(ba = true) label cpuaddr vicaddr aec rw ncas ioport nexrom ngame =
+    let target =
+      match Computer.pla ~cpuaddr ~vicaddr ~aec ~rw ~ba ~ncas ~ioport ~nexrom ~ngame with
+      | Basic -> "BASIC"
+      | Kernal -> "KERNAL"
+      | Charom -> "CHAROM"
+      | Io { write = false } -> "IO"
+      | Io { write = true } -> "IO,GRW"
+      | Roml -> "ROML"
+      | Romh -> "ROMH"
+      | Ram -> "CASRAM"
+      | Open_bus -> "NONE"
+    in
+    printf "%-28s -> %s\n" label target
+  in
+  (* Default boot ($37 = 0b111, no cart) *)
+  show "CPU R $0400 $37" 0x0400 0x0000 true true false 0x37 true true;
+  show "CPU R $A000 $37" 0xA000 0x0000 true true false 0x37 true true;
+  show "CPU W $A000 $37" 0xA000 0x0000 true false false 0x37 true true;
+  show "CPU R $D000 $37" 0xD000 0x0000 true true false 0x37 true true;
+  show "CPU W $D000 $37" 0xD000 0x0000 true false false 0x37 true true;
+  show "CPU R $E000 $37" 0xE000 0x0000 true true false 0x37 true true;
+  show "CPU W $E000 $37" 0xE000 0x0000 true false false 0x37 true true;
+  (* Char ROM ($33 = 0b011) and All-RAM ($30 = 0b000) *)
+  show "CPU R $D000 $33" 0xD000 0x0000 true true false 0x33 true true;
+  show "CPU W $D000 $33" 0xD000 0x0000 true false false 0x33 true true;
+  show "CPU R $D000 $31" 0xD000 0x0000 true true false 0x31 true true;
+  show "CPU R $A000 $30" 0xA000 0x0000 true true false 0x30 true true;
+  show "CPU R $D000 $30" 0xD000 0x0000 true true false 0x30 true true;
+  show "CPU R $E000 $30" 0xE000 0x0000 true true false 0x30 true true;
+  (* /CAS inactive *)
+  show "CPU R $0400 ncas=1" 0x0400 0x0000 true true true 0x37 true true;
+  (* VIC-II cycles (no cart) *)
+  show "VIC R $0400 bank0" 0xA000 0x0400 false true false 0x37 true true;
+  show "VIC R $1000 bank0" 0xA000 0x1000 false true false 0x37 true true;
+  show "VIC R $5000 bank1" 0xA000 0x5000 false true false 0x37 true true;
+  show "VIC R $9000 bank2" 0xA000 0x9000 false true false 0x37 true true;
+  show "VIC R $D000 bank3" 0xA000 0xD000 false true false 0x37 true true;
+  (* 8KB cart (nexrom=false, ngame=true) *)
+  show "8K  R $8000 $37" 0x8000 0x0000 true true false 0x37 false true;
+  show "8K  R $A000 $37" 0xA000 0x0000 true true false 0x37 false true;
+  (* 16KB cart (nexrom=false, ngame=false) *)
+  show "16K R $8000 $37" 0x8000 0x0000 true true false 0x37 false false;
+  show "16K R $A000 $37" 0xA000 0x0000 true true false 0x37 false false;
+  show "16K R $E000 $37" 0xE000 0x0000 true true false 0x37 false false;
+  show "16K R $D000 $31" 0xD000 0x0000 true true false 0x31 false false;
+  show "16K R $D000 $35" 0xD000 0x0000 true true false 0x35 false false;
+  (* Ultimax (nexrom=true, ngame=false) *)
+  show "ULT R $0400 $30" 0x0400 0x0000 true true false 0x30 true false;
+  show "ULT R $1000 $30" 0x1000 0x0000 true true false 0x30 true false;
+  show "ULT R $8000 $30" 0x8000 0x0000 true true false 0x30 true false;
+  show "ULT W $8000 $30" 0x8000 0x0000 true false false 0x30 true false;
+  show "ULT R $D000 $30" 0xD000 0x0000 true true false 0x30 true false;
+  show "ULT R $E000 $30" 0xE000 0x0000 true true false 0x30 true false;
+  show "ULT VIC $1000" 0x0000 0x1000 false true false 0x30 true false;
+  show "ULT VIC $3000" 0x0000 0x3000 false true false 0x30 true false;
+  (* BA low (stalled CPU before VIC-II DMA) *)
+  show ~ba:false "BA=0 R $D000 $37" 0xD000 0x0000 true true false 0x37 true true;
+  show ~ba:false "BA=0 W $D000 $37" 0xD000 0x0000 true false false 0x37 true true;
+  show ~ba:false "BA=0 ULT R $D000" 0xD000 0x0000 true true false 0x30 true false;
+  show ~ba:false "BA=0 ULT W $D000" 0xD000 0x0000 true false false 0x30 true false;
+  [%expect
+    {|
+    CPU R $0400 $37              -> CASRAM
+    CPU R $A000 $37              -> BASIC
+    CPU W $A000 $37              -> CASRAM
+    CPU R $D000 $37              -> IO
+    CPU W $D000 $37              -> IO,GRW
+    CPU R $E000 $37              -> KERNAL
+    CPU W $E000 $37              -> CASRAM
+    CPU R $D000 $33              -> CHAROM
+    CPU W $D000 $33              -> CASRAM
+    CPU R $D000 $31              -> CHAROM
+    CPU R $A000 $30              -> CASRAM
+    CPU R $D000 $30              -> CASRAM
+    CPU R $E000 $30              -> CASRAM
+    CPU R $0400 ncas=1           -> NONE
+    VIC R $0400 bank0            -> CASRAM
+    VIC R $1000 bank0            -> CHAROM
+    VIC R $5000 bank1            -> CASRAM
+    VIC R $9000 bank2            -> CHAROM
+    VIC R $D000 bank3            -> CASRAM
+    8K  R $8000 $37              -> ROML
+    8K  R $A000 $37              -> BASIC
+    16K R $8000 $37              -> ROML
+    16K R $A000 $37              -> ROMH
+    16K R $E000 $37              -> KERNAL
+    16K R $D000 $31              -> CASRAM
+    16K R $D000 $35              -> CASRAM
+    ULT R $0400 $30              -> CASRAM
+    ULT R $1000 $30              -> NONE
+    ULT R $8000 $30              -> ROML
+    ULT W $8000 $30              -> NONE
+    ULT R $D000 $30              -> IO
+    ULT R $E000 $30              -> ROMH
+    ULT VIC $1000                -> CASRAM
+    ULT VIC $3000                -> ROMH
+    BA=0 R $D000 $37             -> CASRAM
+    BA=0 W $D000 $37             -> IO,GRW
+    BA=0 ULT R $D000             -> NONE
+    BA=0 ULT W $D000             -> IO,GRW
     |}]
 ;;
