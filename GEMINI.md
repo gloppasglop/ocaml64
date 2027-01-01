@@ -14,11 +14,11 @@ OCaml64 is a cycle-accurate Commodore 64 (C64) emulator written in OCaml. It pri
     - Includes a Zstandard-compressed trace recording system for execution replay.
 
 ## Tech Stack
-- **Language**: OCaml (Targeting modern versions with Multicore support/`Domainslib`).
+- **Language**: OCaml 5.4.0 via the local `_opam/` switch (Multicore/`Domainslib`). When running `dune` without an active `opam env`, set `OPAM_SWITCH_PREFIX=$PWD/_opam`, `PATH="$PWD/_opam/bin:$PATH"`, and `CAML_LD_LIBRARY_PATH="$PWD/_opam/lib/stublibs:$PWD/_opam/lib/ocaml/stublibs:$PWD/_opam/lib/ocaml"`.
 - **Standard Library**: `Base` and `Stdio`.
 - **Build System**: Dune.
 - **Testing**: `ppx_expect` for inline hardware verification tests.
-- **UI**: `Mosaic` for TUI components.
+- **UI**: `Mosaic` for TUI (`bin/main.ml` — prefer `Sub.every` over `Sub.on_tick` for simulation ticks to avoid `Matrix` input starvation when frames exceed 16.7 ms) and `Raylib` for GUI (`bin/gui.ml`).
 - **Compression**: `Zstandard` for trace files.
 
 ## Development Mandates
@@ -27,3 +27,4 @@ OCaml64 is a cycle-accurate Commodore 64 (C64) emulator written in OCaml. It pri
 3. **Verification**: Every new instruction or hardware feature MUST include an expect test in `lib/c64.ml` to verify register and flag state against known C64 behavior.
 4. **Memory Access**: Always use the `MMU` within `Mem` to access memory to ensure bank-switching logic is respected.
 5. **Explain Before Editing (Learning Mode)**: Do NOT directly edit or create project files unless the user explicitly asks you to modify code. When the user asks questions, shares code for review, or reports a bug/symptom, explain the root cause and show the recommended approach or snippet so the user can implement it themselves.
+6. **Branching Workflow**: Never make changes or commits directly on `main`. Always create a new feature branch off `main` before starting new work.
