@@ -144,32 +144,30 @@ let frame_interval = 0.075
 let target_fps = 1. /. frame_interval
 
 let () =
-  let app =
-    Matrix.create
-      ~target_fps:(Some target_fps)
-      ~mouse_enabled:false
-      ~debug_overlay:true
-      ()
-  in
-  let cols, rows = Matrix.size app in
-  let state = ref (gen (cols, rows)) in
-  Matrix.run
-    app
-    ~on_frame:(fun _ ~dt:_ -> state := step !state)
-    ~on_input:(fun app event ->
-      match event with
-      | Input.Key { key = Input.Key.Escape; _ } -> Matrix.stop app
-      | Input.Key { key = Input.Key.Char uchar; modifier; _ } ->
-        let code = Uchar.to_int uchar in
-        if code = 3 || (modifier.ctrl && (code = Char.code 'c' || code = Char.code 'C'))
-        then Matrix.stop app
-        else if code = Char.code ' '
-        then (
-          let cols, rows = Matrix.size app in
-          state := gen (cols, rows))
-      | _ -> ())
-    ~on_resize:(fun _ ~cols ~rows -> state := gen (cols, rows))
-    ~on_render:(fun app ->
-      let g = Matrix.grid app in
-      draw_state g !state)
+  let config = Matrix.config ~fps:target_fps ~mouse:`Off () in
+  Matrix.run ~config (fun app ->
+    let cols, rows = Matrix.size app in
+    let state = ref (gen (cols, rows)) in
+    let rec loop () =
+      match Matrix.next app with
+      | Stopped -> ()
+      | Event (Key { key = Input.Keystroke.Escape; _ }) -> ()
+      | Event (Key k) when Input.Keystroke.is_interrupt k -> ()
+      | Event (Key { key = Input.Keystroke.Char uchar; _ })
+        when Uchar.to_int uchar = Char.code ' ' ->
+        let cols, rows = Matrix.size app in
+        state := gen (cols, rows);
+        Matrix.request_redraw app;
+        loop ()
+      | Event (Resize (cols, rows)) ->
+        state := gen (cols, rows);
+        loop ()
+      | Frame ->
+        if not (Matrix.early app) then state := step !state;
+        Matrix.draw app (fun g -> draw_state g !state);
+        Matrix.request_redraw app;
+        loop ()
+      | Event _ | Timer _ | Posted _ -> loop ()
+    in
+    loop ())
 ;;

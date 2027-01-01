@@ -26,3 +26,4 @@ OCaml64 is a cycle-accurate Commodore 64 (C64) emulator written in OCaml. It pri
 2. **State Immutability**: Prefer returning new state records (e.g., `Some { cpu with ... }`) to maintain the functional simulation of hardware transitions.
 3. **Verification**: Every new instruction or hardware feature MUST include an expect test in `lib/c64.ml` to verify register and flag state against known C64 behavior.
 4. **Memory Access**: Always use the `MMU` within `Mem` to access memory to ensure bank-switching logic is respected.
+5. **Explain Before Editing (Learning Mode)**: Do NOT directly edit or create project files unless the user explicitly asks you to modify code. When the user asks questions, shares code for review, or reports a bug/symptom, explain the root cause and show the recommended approach or snippet so the user can implement it themselves.

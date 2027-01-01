@@ -19,7 +19,8 @@
  (name ocaml64)
  (synopsis "A short synopsis")
  (description "A longer description")
- (depends ocaml)
+ (depends
+  (ocaml (>= 5.4)))
  (tags
   ("add topics" "to describe" your project)))
 

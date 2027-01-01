@@ -35,3 +35,8 @@ _opam/
 *.bin
 trace_*
 *.zst
+
+# Local npm / gemini-cli files
+node_modules/
+package.json
+package-lock.json
