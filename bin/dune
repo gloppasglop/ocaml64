@@ -24,3 +24,9 @@
   bigstringaf
   stdio
   ocaml64))
+
+(executable
+ (name gui)
+ (package ocaml64)
+ (public_name gui)
+ (libraries base stdio ctypes raylib raygui ocaml64))

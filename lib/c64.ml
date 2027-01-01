@@ -321,6 +321,7 @@ module Computer = struct
     ; mem : Mem.t
     ; cia1 : Cia.chip
     ; cia2 : Cia.chip
+    ; pressed_keys : key list
     }
 
   let create mem =
@@ -356,6 +357,7 @@ module Computer = struct
     ; operand = 0x0000
     ; cia1 = Cia.create 1
     ; cia2 = Cia.create 2
+    ; pressed_keys = []
     }
   ;;
 
@@ -488,17 +490,16 @@ module Computer = struct
 
   let get_bank bank mem = Map.find_exn mem bank
 
-  let fetch_decode_execute { cpu; bus; mem; operand; cia1; cia2 } =
+  let fetch_decode_execute { cpu; bus; mem; operand; cia1; cia2; pressed_keys } =
     (* During the first cycle of an struction we need to read from memory we take the value on the bus put it on the data pins of the cpu *)
     (* TODO: Add a mapping function to access the correct bank *)
-    (* let cia1_pa, cia1_pb = keypressed_to_ports 0xFF 0xFF KEY_Q in *)
     let cia1_pa, cia1_pb =
       scan_keyboard
         ~pra:cia1.pra
         ~ddra:cia1.ddra
         ~prb:cia1.prb
         ~ddrb:cia1.ddrb
-        [ KEY_A; KEY_RIGHTSHIFT ]
+        pressed_keys
     in
     let phy2 = cpu.phy2 in
     (* let bus' = { bus with address = cpu.address } in *)
@@ -578,6 +579,7 @@ module Computer = struct
           ; operand
           ; cia1
           ; cia2
+          ; pressed_keys
           }
       | true ->
         (* CPU Phase *)
@@ -690,6 +692,7 @@ module Computer = struct
              ; operand
              ; cia1
              ; cia2
+             ; pressed_keys
              })
     in
     computer
@@ -9469,5 +9472,40 @@ let%expect_test "testing PLA address decoding" =
     BA=0 W $D000 $37             -> IO,GRW
     BA=0 ULT R $D000             -> NONE
     BA=0 ULT W $D000             -> IO,GRW
+    |}]
+;;
+
+let%expect_test "testing keyboard matrix scan" =
+  let show_scan label keys =
+    printf "%s:\n" label;
+    for col = 0 to 7 do
+      let pra = lnot (1 lsl col) land 0xFF in
+      let pa, pb =
+        Computer.scan_keyboard ~pra ~ddra:0xFF ~prb:0xFF ~ddrb:0x00 keys
+      in
+      if pb <> 0xFF || pa <> 0xFF
+      then printf "  col %d (PRA=$%02X) -> PA=$%02X PB=$%02X\n" col pra pa pb
+    done
+  in
+  show_scan "no keys" [];
+  show_scan "KEY_A" [ Computer.KEY_A ];
+  show_scan "KEY_A + KEY_RIGHTSHIFT" [ Computer.KEY_A; Computer.KEY_RIGHTSHIFT ];
+  show_scan "KEY_SPACE" [ Computer.KEY_SPACE ];
+  (* Reverse scan: DDRB=$FF, DDRA=$00, drive row 2 low with KEY_A held *)
+  let pa, pb =
+    Computer.scan_keyboard ~pra:0xFF ~ddra:0x00 ~prb:0xFB ~ddrb:0xFF [ Computer.KEY_A ]
+  in
+  printf "reverse KEY_A (PRB=$FB) -> PA=$%02X PB=$%02X\n" pa pb;
+  [%expect
+    {|
+    no keys:
+    KEY_A:
+      col 1 (PRA=$FD) -> PA=$FF PB=$FB
+    KEY_A + KEY_RIGHTSHIFT:
+      col 1 (PRA=$FD) -> PA=$FF PB=$FB
+      col 6 (PRA=$BF) -> PA=$FF PB=$EF
+    KEY_SPACE:
+      col 7 (PRA=$7F) -> PA=$FF PB=$EF
+    reverse KEY_A (PRB=$FB) -> PA=$FD PB=$FF
     |}]
 ;;

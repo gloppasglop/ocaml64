@@ -485,7 +485,9 @@ type model =
   ; executions : (int * Ocaml64.C64.Computer.t) CircularBuffer.t
   ; status : status
   ; memory_dump_start : int
-  ; memory_dump_start_input : string
+  ; memory_dump_start_input : Editor.t
+  ; trace_scroll : Scroll.t
+  ; memory_scroll : Scroll.t
   ; buffer : Trace.double_buffer
   ; to_swapper : Trace.message Domainslib.Chan.t
   ; from_swapper : Trace.double_buffer Domainslib.Chan.t
@@ -498,7 +500,10 @@ type msg =
   | Quit
   | Tick of float
   | Step of int
+  | Edit_memory_dump_start of Editor.t
   | Set_memory_dump_start of string
+  | Scroll_trace of Scroll.t
+  | Scroll_memory of Scroll.t
   | Toggle_IRQ
   | Toggle_NMI
   | Toggle_RES
@@ -514,7 +519,9 @@ let init () =
     ; executions
     ; status = OK
     ; memory_dump_start = 0xFF00
-    ; memory_dump_start_input = "0"
+    ; memory_dump_start_input = Editor.of_string "0"
+    ; trace_scroll = Scroll.at 0
+    ; memory_scroll = Scroll.at 0
     ; buffer = Trace.create 2_000_000
     ; to_swapper = Domainslib.Chan.make_bounded 1
     ; from_swapper = Domainslib.Chan.make_bounded 1
@@ -554,6 +561,16 @@ let update msg model =
   | Quit -> model, Cmd.quit
   | Step s when s >= 1 && s <= 9 -> { model with step = 10 ** (s - 1) }, Cmd.none
   | Step _ -> model, Cmd.none
+  | Edit_memory_dump_start editor ->
+    let v = Editor.text editor in
+    let memory_dump_start =
+      match Int.of_string_opt ("0x" ^ v) with
+      | Some n when n >= 0 && n <= 0xFFFF -> n
+      | _ -> model.memory_dump_start
+    in
+    { model with memory_dump_start; memory_dump_start_input = editor }, Cmd.none
+  | Scroll_trace trace_scroll -> { model with trace_scroll }, Cmd.none
+  | Scroll_memory memory_scroll -> { model with memory_scroll }, Cmd.none
   | Set_memory_dump_start v ->
     let new_memory_dump_start =
       try Int.of_string ("0x" ^ v) with
@@ -575,7 +592,7 @@ let update msg model =
     printf "Set_memory_dump_start : %X \n" memory_dump_start;
     ( { model with
         memory_dump_start
-      ; memory_dump_start_input = Printf.sprintf "%X" memory_dump_start
+      ; memory_dump_start_input = Editor.of_string (Printf.sprintf "%X" memory_dump_start)
       }
     , Cmd.none )
     (* | Submit_memory_dump_start v -> *)
@@ -737,6 +754,8 @@ let trace model =
             [ scroll_box
                 ~scroll_y:true
                 ~scroll_x:false
+                ~scroll:model.trace_scroll
+                ~on_scroll:(fun s -> Scroll_trace s)
                   (* ~sticky_scroll:true *)
                   (* ~sticky_start:`Bottom *)
                 ~min_size:{ width = px 0; height = px 0 }
@@ -751,7 +770,7 @@ let trace model =
                        ~padding:(padding 0)
                        ~background:
                          (if cycle % 2 = 0
-                          then Ansi.Color.default
+                          then Ansi.Color.default_bg
                           else Ansi.Color.grayscale ~level:3)
                        [ text (computer_to_row tick computer) ]))
             ]
@@ -796,16 +815,16 @@ let memory model =
         ~gap:(gap 1)
         [ box ~size:{ width = auto; height = px 1 } [ text "Memory Address:" ]
         ; input
-            ~focused_background_color:Ansi.Color.Red
+            ~focused_background_color:Ansi.Color.red
             ~cursor_blinking:true
-            ~id:"Memory Start"
+            ~key:"Memory Start"
             ~placeholder:"Enter Memory address (hex)"
             ~size:{ width = px 25; height = px 1 }
-            ~value:model.memory_dump_start_input
-            ~on_input:(fun v -> Some (Set_memory_dump_start v))
+            ~state:model.memory_dump_start_input
+            ~on_change:(fun ed -> Edit_memory_dump_start ed)
             ~on_submit:(fun v ->
               printf "Submitting %s\n" v;
-              Some (Set_memory_dump_start v))
+              Set_memory_dump_start v)
             ()
         ]
     ; box
@@ -819,6 +838,8 @@ let memory model =
             [ scroll_box
                 ~scroll_y:true
                 ~scroll_x:false
+                ~scroll:model.memory_scroll
+                ~on_scroll:(fun s -> Scroll_memory s)
                 ~size:{ width = pct 100; height = pct 100 }
                 (let mem_rows =
                    memory_to_row8 model.memory_dump_start 32 model.computer.mem
@@ -1069,27 +1090,30 @@ let view model =
     ]
 ;;
 
-let subscriptions _model =
+let subscriptions model =
   Sub.batch
-    [ Sub.on_key (fun ev ->
-        match (Mosaic_ui.Event.Key.data ev).key with
-        | Char c when Uchar.equal c (Uchar.of_char 's') -> Some Next
-        | Right -> Some Next
-        | Char c when Uchar.equal c (Uchar.of_char '1') -> Some (Step 1)
-        | Char c when Uchar.equal c (Uchar.of_char '2') -> Some (Step 2)
-        | Char c when Uchar.equal c (Uchar.of_char '3') -> Some (Step 3)
-        | Char c when Uchar.equal c (Uchar.of_char '4') -> Some (Step 4)
-        | Char c when Uchar.equal c (Uchar.of_char '5') -> Some (Step 5)
-        | Char c when Uchar.equal c (Uchar.of_char '6') -> Some (Step 6)
-        | Char c when Uchar.equal c (Uchar.of_char '7') -> Some (Step 7)
-        | Char c when Uchar.equal c (Uchar.of_char '8') -> Some (Step 8)
-        | Char c when Uchar.equal c (Uchar.of_char '9') -> Some (Step 9)
-        | Char c when Uchar.equal c (Uchar.of_char 'q') -> Some Quit
-        | Char c when Uchar.equal c (Uchar.of_char ' ') -> Some Pause
-        | Escape -> Some Quit
-        | _ -> None)
-    ; Sub.on_tick (fun ~dt -> Tick dt)
-    ]
+    ([ Sub.on_key (fun ev ->
+         match (Mosaic_ui.Event.Key.data ev).key with
+         | Char c when Uchar.equal c (Uchar.of_char 's') -> Some Next
+         | Right -> Some Next
+         | Char c when Uchar.equal c (Uchar.of_char '1') -> Some (Step 1)
+         | Char c when Uchar.equal c (Uchar.of_char '2') -> Some (Step 2)
+         | Char c when Uchar.equal c (Uchar.of_char '3') -> Some (Step 3)
+         | Char c when Uchar.equal c (Uchar.of_char '4') -> Some (Step 4)
+         | Char c when Uchar.equal c (Uchar.of_char '5') -> Some (Step 5)
+         | Char c when Uchar.equal c (Uchar.of_char '6') -> Some (Step 6)
+         | Char c when Uchar.equal c (Uchar.of_char '7') -> Some (Step 7)
+         | Char c when Uchar.equal c (Uchar.of_char '8') -> Some (Step 8)
+         | Char c when Uchar.equal c (Uchar.of_char '9') -> Some (Step 9)
+         | Char c when Uchar.equal c (Uchar.of_char 'q') -> Some Quit
+         | Char c when Uchar.equal c (Uchar.of_char ' ') -> Some Pause
+         | Escape -> Some Quit
+         | _ -> None)
+     ]
+     @
+     if model.running
+     then [ Sub.every ~id:"cpu_tick" (1. /. 60.) (fun _ -> Tick 0.) ]
+     else [])
 ;;
 
 (* let buff = Trace.create 2_000_000 *)
